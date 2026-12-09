@@ -21,14 +21,10 @@
   "triggers": {
     "crons": [
       "*/5 * * * *"
-    ]
-  }
-}
-{
-  "observability": {
+"observability": {
     "logs": {
       "enabled": false,
       "invocation_logs": true
-    }
+    ]
   }
 }
