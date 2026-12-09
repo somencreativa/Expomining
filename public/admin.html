@@ -193,6 +193,17 @@ dialog h2{
   .modal-actions button{flex:1}
   td,th{padding:10px 7px}
 }
+
+.map-toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:12px 0}
+.map-scroll{overflow:auto;background:#161616;border:1px solid #59472f;border-radius:10px;padding:8px}
+.admin-map{display:block;width:100%;min-width:760px}
+.admin-map text{fill:white;font-size:10px;text-anchor:middle;pointer-events:none}
+.admin-map .map-stand{cursor:pointer;stroke:#d4b36c;stroke-width:1}
+.admin-map .map-stand:hover,.admin-map .map-stand:focus{stroke:white;stroke-width:3;outline:none}
+.admin-map .map-stand.dimmed{opacity:.2}
+.map-details{overflow-wrap:anywhere}
+.map-details p{margin:7px 0}
+
 </style>
 </head>
 
@@ -487,6 +498,42 @@ $('editForm').onsubmit=async e=>{
   }
 };
 
+
+let mapZoom=false;
+let mapSearch='';
+let mapStatus='all';
+function renderAdminMap(c){
+const positions=[];const add=(id,x,y,w=29,h=29)=>positions.push({id:String(id),x,y,w,h,status:'unknown'});const row=(ids,x,y)=>ids.forEach((id,i)=>add(id,x+i*29,y));
+row([1,2,3],347,29);row([4,5,6],484,29);row([7,8,9,10,11,12,13],622,29);[85,84].forEach((id,i)=>add(id,288,64+i*29));[83,82,81,80].forEach((id,i)=>add(id,288,179+i*29));row([73,74,75,76],45,267);row([77,78,79],200,267);[72,71,70].forEach((id,i)=>add(id,17,353+i*29));row([33,32],94,411);row([31,30,29,28,27,26,25,24],210,410);row([23,22,21,20,19,18,17,16],534,410);row([15,14],800,411);
+[[80,[52,53,54],[34,35,36]],[200,[55,56,57],[37,38,39]],[335,[58,59,60],[40,41,42]],[462,[61,62,63],[43,44,45]],[601,[64,65,66],[46,47,48]],[735,[67,68,69],[49,50,51]]].forEach(([x,a,b])=>{row(a,x,320);row(b,x,349)});
+['A','B','C','D','E'].forEach((id,i)=>add(id,[357,450,550,650,746][i],79,59,29));[['N',357,136,29,59],['M',387,136,29,59],['L',450,136,59,59],['K',550,136,59,59],['J',650,136,59,59],['I',739,135,29,59],['H',769,135,29,59],['O',357,224,29,59],['P',387,224,29,59],['Q',450,224,59,59],['R',550,224,59,59],['S',650,224,59,59],['T',741,221,29,59],['U',771,221,29,59]].forEach(a=>add(...a));['F','G','V','W'].forEach((id,i)=>add(id,852,[49,136,224,320][i],29,59));
+
+  const toolbar=el('div',null,c);toolbar.className='map-toolbar';
+  const search=el('input',null,toolbar);search.placeholder='Buscar stand o empresa';search.value=mapSearch;search.setAttribute('aria-label','Buscar stand o empresa');
+  const filter=el('select',null,toolbar);filter.setAttribute('aria-label','Filtrar por estado');
+  for(const [v,t] of [['all','Todos los estados'],['available','Disponibles'],['reserved','Reservados'],['occupied','Ocupados']]){const o=el('option',t,filter);o.value=v;}
+  filter.value=mapStatus;
+  const zoom=button(toolbar,mapZoom?'Reducir plano':'Ampliar plano',async()=>{mapZoom=!mapZoom;svg.style.minWidth=mapZoom?'1400px':'760px';zoom.textContent=mapZoom?'Reducir plano':'Ampliar plano';});
+  const legend=el('div',null,c);legend.className='map-toolbar';
+  for(const status of ['available','reserved','occupied']){const b=el('span',labels[status],legend);b.className='status '+status;}
+  const wrap=el('div',null,c);wrap.className='map-scroll';
+  const ns='http://www.w3.org/2000/svg';
+  const svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 1000 520');svg.setAttribute('aria-label','Plano administrativo de stands');svg.classList.add('admin-map');svg.style.minWidth=mapZoom?'1400px':'760px';wrap.append(svg);
+  const details=el('article',null,c);details.className='map-details';details.setAttribute('aria-live','polite');el('p','Selecciona un stand para consultar sus datos y editarlo.',details);
+  const byNumber=new Map(data.stands.map(s=>[String(s.stand_number),s]));
+  function shape(tag,attrs,text,parent=svg){const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);if(text!=null)n.textContent=text;parent.append(n);return n;}
+  function show(s){details.replaceChildren();el('h3','Stand '+s.stand_number,details);el('p','Estado: '+(labels[s.status]||s.status),details);el('p','Empresa: '+(s.company_name||'—'),details);const r=data.reservations.find(r=>String(r.id)===String(s.reservation_id));if(r){el('p','Contacto: '+r.full_name,details);el('p','Correo: '+r.email,details);el('p','Teléfono: '+r.phone,details);el('p','Folio: '+r.folio,details);}if(s.expires_at)el('p','Vencimiento (UTC): '+s.expires_at,details);button(details,'Editar stand',async()=>openStandEditor(s));}
+  shape('rect',{x:5,y:0,width:980,height:458,rx:10,fill:'#222222',stroke:'#d4b36c'});
+  shape('rect',{x:898,y:79,width:72,height:298,rx:6,fill:'#333333',stroke:'#d4b36c'});
+  shape('text',{x:934,y:228,transform:'rotate(-90 934 228)'},'COMEDOR Y NETWORKING');
+  for(let r=0;r<12;r++)for(let c=0;c<16;c++)shape('rect',{x:39+c*14+(c>=8?7:0),y:94+r*14+(r>=6?4:0),width:7,height:7,rx:1,fill:'#8c7a43'});
+  shape('text',{x:150,y:80},'ÁREA DE CONFERENCIAS');shape('text',{x:490,y:483},'ENTRADA PRINCIPAL');
+  const nodes=[];
+  for(const p of positions){const s=byNumber.get(p.id);const status=s?.status||'unknown';const title='Stand '+p.id+' · '+(labels[status]||'Sin información')+(s?.company_name?' · '+s.company_name:'');const g=shape('g',{});const rect=shape('rect',{x:p.x,y:p.y,width:p.w,height:p.h,rx:4,fill:({available:'#245e4e',reserved:'#a06a25',occupied:'#111111'})[status]||'#555555',class:'map-stand',...(s?{tabindex:0,role:'button','aria-label':title}:{})},null,g);shape('title',{},title,rect);shape('text',{x:p.x+p.w/2,y:p.y+p.h/2+4},p.id,g);if(s){rect.onclick=()=>{show(s);openStandEditor(s);};rect.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();rect.onclick();}};rect.onfocus=()=>show(s);}nodes.push({g,s,p});}
+  function apply(){mapSearch=search.value;mapStatus=filter.value;const q=mapSearch.trim().toLowerCase();for(const {g,s,p} of nodes){const match=(!q||(p.id+' '+(s?.company_name||'')).toLowerCase().includes(q))&&(mapStatus==='all'||s?.status===mapStatus);g.style.opacity=match?'1':'.18';}}
+  search.oninput=apply;filter.onchange=apply;apply();
+}
+
 /* PANEL ADMINISTRATIVO */
 
 function render(){
@@ -497,6 +544,7 @@ function render(){
   const tabs=[
     'Solicitudes',
     'Stands',
+    'Plano interactivo',
     'Historial',
     ...(data.user.role==='admin'?['Usuarios']:[])
   ];
@@ -676,6 +724,9 @@ function render(){
     };
 
     rows();
+
+  }else if(tab==='Plano interactivo'){
+    renderAdminMap(c);
 
   /* HISTORIAL */
 
