@@ -304,6 +304,7 @@ dialog h2{
 
 </dialog>
 
+<script src="/reports.js"></script>
 <script>
 
 const $=id=>document.getElementById(id);
@@ -585,6 +586,26 @@ async function renderDashboard(c){
  el('p','Importes capturados en CRM; no equivalen a pagos verificados. Fechas comerciales en horario de Mazatlán.',c);
 }
 
+function renderReports(c){
+ el('p','Descarga archivos Excel (.xlsx) con información actualizada. Los datos de contacto son confidenciales.',c);
+ const types=[['stands','Disponibilidad de stands'],['reservations','Reservaciones'],['crm','CRM comercial'],['activities','Seguimiento comercial'],['summary','Resumen ejecutivo'],['all','Reporte integral (5 hojas)']];
+ for(const [key,title] of types){const a=el('article',null,c);el('h3',title,a);const b=button(a,'Descargar Excel',async()=>{b.disabled=true;try{const [fresh,d]=await Promise.all([api('data'),api('crm')]);const sheets=reportSheets(fresh,d);const selected=key==='all'?Object.values(sheets):[sheets[key]];const blob=window.ExpoWorkbook(selected);const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download='ExpoMining-'+key+'-'+new Date().toISOString().slice(0,10)+'.xlsx';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}finally{b.disabled=false;}});}
+}
+function reportSheets(f,d){
+ const os=d.opportunities, active=os.filter(o=>!['won','lost'].includes(o.stage));
+ const sum=a=>a.reduce((n,o)=>n+(Number(o.estimated_value)||0),0);
+ const count=k=>f.stands.filter(s=>s.status===k).length;
+ const owner=o=>d.users.find(u=>u.id===o.assigned_user_id)?.email||(o.assigned_user_id?'Usuario inactivo #'+o.assigned_user_id:'Sin asignar');
+ const state=k=>labels[k]||k||'';const stage=k=>crmStages[k]||k||'';
+ return {
+ stands:{name:'Disponibilidad',headers:['Stand','Estado','Empresa','Reserva ID','Vencimiento UTC'],rows:f.stands.map(s=>[String(s.stand_number),state(s.status),s.company_name,s.reservation_id,s.expires_at])},
+ reservations:{name:'Reservaciones',headers:['Folio','Empresa','Contacto','Correo','Teléfono','Stands solicitados','Estado','Creación UTC','Vencimiento UTC','Notas de solicitud'],rows:f.reservations.map(r=>[r.folio,r.company_name,r.full_name,r.email,String(r.phone??''),r.stands,state(r.status),r.created_at,r.expires_at,r.sales_notes])},
+ crm:{name:'CRM comercial',headers:['ID','Empresa','Contacto','Correo','Teléfono','Stands solicitados','Estado reserva','Etapa','Responsable','Valor MXN','Próximo contacto','Último contacto UTC','Motivo de pérdida'],money:[9],rows:os.map(o=>[o.id,o.company_name,o.full_name,o.email,String(o.phone??''),o.stands,state(o.reservation_status),stage(o.stage),owner(o),Number(o.estimated_value)||0,o.next_contact_at,o.last_contact_at,o.lost_reason])},
+ activities:{name:'Seguimiento',headers:['Oportunidad ID','Empresa','Autor','Actividad','Descripción','Etapa anterior','Etapa nueva','Fecha UTC'],rows:d.activities.map(a=>[a.opportunity_id,os.find(o=>o.id===a.opportunity_id)?.company_name,a.author,a.activity_type,a.description,stage(a.previous_stage),stage(a.new_stage),a.created_at])},
+ summary:{name:'Resumen ejecutivo',headers:['Indicador','Cantidad','Importe MXN','Detalle'],money:[2],rows:[['Generado UTC','','',new Date().toISOString()],['Total stands',f.stands.length,'',''],['Disponibles',count('available'),'',''],['Reservados',count('reserved'),'',''],['Ocupados',count('occupied'),'',''],['Ocupación','','',f.stands.length?(100*count('occupied')/f.stands.length).toFixed(2)+'%':'0%'],['Prospectos',os.length,'',''],['Potencial abierto',active.length,sum(active),'Valor estimado'],['Contratado',os.filter(o=>o.stage==='won').length,sum(os.filter(o=>o.stage==='won')),'No equivale a pagos verificados'],...Object.entries(crmStages).map(([k,v])=>[v,os.filter(o=>o.stage===k).length,sum(os.filter(o=>o.stage===k)),'Valor CRM'])]}
+ };
+}
+
 function render(){
 
   const nav=$('nav');
@@ -597,6 +618,7 @@ function render(){
     'Plano interactivo',
     'CRM comercial',
     'Historial',
+    'Reportes',
     ...(data.user.role==='admin'?['Usuarios']:[])
   ];
 
@@ -641,6 +663,8 @@ function render(){
   c.replaceChildren();
 
   el('h2',tab,c);
+
+  if(tab==='Reportes'){ renderReports(c); return; }
 
   if(tab==='Dashboard'){ run(()=>renderDashboard(c)); return; }
 
