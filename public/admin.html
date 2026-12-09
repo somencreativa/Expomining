@@ -536,6 +536,32 @@ row([1,2,3],347,29);row([4,5,6],484,29);row([7,8,9,10,11,12,13],622,29);[85,84].
 
 /* PANEL ADMINISTRATIVO */
 
+const crmStages={new:'Nuevo prospecto',contacted:'Contactado',negotiation:'En negociación',pending_payment:'Pendiente de pago',won:'Contratado',lost:'Perdido'};
+async function renderCRM(c){
+ const d=await api('crm'); if(tab!=='CRM comercial')return;
+ const toolbar=el('div',null,c), search=el('input',null,toolbar), filter=el('select',null,toolbar);
+ search.placeholder='Buscar empresa, contacto o stand';
+ const option=(select,value,label)=>{const o=el('option',label,select);o.value=value;return o;};
+ option(filter,'','Todas las etapas');for(const [k,v] of Object.entries(crmStages))option(filter,k,v);
+ const summary=el('p',null,c), list=el('div',null,c);
+ const money=n=>new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(n);
+ summary.textContent=d.opportunities.length+' prospectos · Contratados: '+money(d.opportunities.filter(o=>o.stage==='won').reduce((n,o)=>n+o.estimated_value,0))+' (valor capturado)';
+ function draw(){list.replaceChildren();for(const o of d.opportunities){
+ if(filter.value&&filter.value!==o.stage)continue;
+ if(![o.company_name,o.full_name,o.stands,o.email].join(' ').toLowerCase().includes(search.value.toLowerCase()))continue;
+ const a=el('article',null,list);el('h3',o.company_name+' · '+crmStages[o.stage],a);el('p',`${o.full_name} | ${o.email} | ${o.phone}`,a);el('p',`Stands solicitados: ${o.stands||'—'} · Reserva: ${labels[o.reservation_status]||o.reservation_status}`,a);
+ const field=(label,tag)=>{const l=el('label',label,a);const x=el(tag,null,l);x.style.display='block';return x;};
+ const stage=field('Etapa comercial','select');for(const [k,v] of Object.entries(crmStages))option(stage,k,v);stage.value=o.stage;
+ const owner=field('Responsable','select');option(owner,'','Sin asignar');for(const u of d.users)option(owner,String(u.id),u.email);if(o.assigned_user_id&&!d.users.some(u=>u.id===o.assigned_user_id))option(owner,String(o.assigned_user_id),'Usuario inactivo');owner.value=o.assigned_user_id||'';
+ const value=field('Valor estimado (MXN)','input');value.type='number';value.min='0';value.step='0.01';value.value=o.estimated_value;
+ const date=field('Próximo contacto','input');date.type='date';date.value=(o.next_contact_at||'').slice(0,10);
+ const reason=field('Motivo de pérdida (si aplica)','input');reason.value=o.lost_reason||'';reason.maxLength=1000;
+ const note=field('Nueva nota de seguimiento','textarea');note.maxLength=4000;
+ button(a,'Guardar oportunidad',async()=>{await api('crm/update',{id:o.id,stage:stage.value,assigned_user_id:owner.value?Number(owner.value):null,estimated_value:Number(value.value),next_contact_at:date.value||null,lost_reason:reason.value,note:note.value});await load();msg('Oportunidad guardada');});
+ const history=el('details',null,a);el('summary','Historial comercial',history);for(const h of d.activities.filter(h=>h.opportunity_id===o.id)){el('p',`${h.created_at} UTC · ${h.author||'Usuario'} · ${crmStages[h.previous_stage]||'—'} → ${crmStages[h.new_stage]||'—'} · ${h.description}`,history);}
+ }}search.oninput=draw;filter.onchange=draw;draw();
+}
+
 function render(){
 
   const nav=$('nav');
@@ -545,6 +571,7 @@ function render(){
     'Solicitudes',
     'Stands',
     'Plano interactivo',
+    'CRM comercial',
     'Historial',
     ...(data.user.role==='admin'?['Usuarios']:[])
   ];
@@ -590,6 +617,8 @@ function render(){
   c.replaceChildren();
 
   el('h2',tab,c);
+
+  if(tab==='CRM comercial'){ run(()=>renderCRM(c)); return; }
 
   /* SOLICITUDES */
 
