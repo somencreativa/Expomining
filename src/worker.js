@@ -74,13 +74,38 @@ export default {
 
     try {
 
+      // Página principal del sitio web
+      if (url.pathname === "/") {
+
+        if (
+          request.method !== "GET" &&
+          request.method !== "HEAD"
+        ) {
+          return json({
+            error: "Método no permitido"
+          }, 405);
+        }
+
+        const homeUrl = new URL(
+          "/index.html",
+          url.origin
+        );
+
+        return await env.ASSETS.fetch(
+          new Request(homeUrl, request)
+        );
+      }
+
       // Panel administrativo
       if (
         url.pathname === "/admin" ||
         url.pathname === "/admin/"
       ) {
-        if (request.method !== "GET" &&
-            request.method !== "HEAD") {
+
+        if (
+          request.method !== "GET" &&
+          request.method !== "HEAD"
+        ) {
           return json({
             error: "Método no permitido"
           }, 405);
@@ -106,6 +131,7 @@ export default {
         url.pathname === "/api/stands" &&
         request.method === "GET"
       ) {
+
         await expire(env.DB);
 
         const { results } = await env.DB.prepare(`
@@ -221,7 +247,7 @@ export default {
             ids.length
           ),
 
-          // Actualizar disponibilidad
+          // Actualizar disponibilidad de stands
           db.prepare(`
             UPDATE stands
             SET
@@ -309,7 +335,7 @@ export default {
         }, 404);
       }
 
-      // Servir sitio web y archivos estáticos
+      // Servir archivos estáticos
       return await env.ASSETS.fetch(request);
 
     } catch (e) {
