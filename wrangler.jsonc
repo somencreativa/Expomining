@@ -31,10 +31,11 @@
     "logs": {
       "enabled": true,
       "invocation_logs": true
+    }
+  },
   "vars": {
     "EMAIL_FROM": "reservas@notificaciones.somencreativa.com",
     "EMAIL_FROM_NAME": "ExpoMining Sinaloa 2027",
     "SALES_EMAIL": "contacto@somencreativa.com"
-    }
   }
 }
