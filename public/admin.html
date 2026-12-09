@@ -1,3 +1,783 @@
-<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ExpoMining | Ventas</title><style>*{box-sizing:border-box}body{margin:0;background:#101010;color:#eee;font:15px system-ui}main{max-width:1200px;margin:auto;padding:24px}h1 span{color:#ff7900}section,article{background:#1c1c1c;border:1px solid #59472f;border-radius:12px;padding:18px;margin:12px 0}input,select,textarea,button{font:inherit;padding:10px;border-radius:6px;border:1px solid #666;background:#292929;color:white;max-width:100%}button{background:#ff7900;color:#111;font-weight:700;cursor:pointer}label{display:block;margin:10px 0}label input,textarea{display:block;width:100%}nav,.stats{display:flex;gap:10px;flex-wrap:wrap}.stats article{flex:1;min-width:120px}.stats strong{font-size:28px;display:block}table{border-collapse:collapse;width:100%}td,th{padding:10px;text-align:left;border-bottom:1px solid #444} .scroll{overflow:auto}#login{max-width:440px;margin:40px auto}#msg{color:#ffc480;white-space:pre-wrap}small{color:#bbb} [hidden]{display:none!important}</style><main><h1><span>EXPO</span>MINING <small> / Ventas 2027</small></h1><p id="msg" role="status"></p><section id="login"><h2>Iniciar sesión</h2><form id="loginForm"><label>Correo<input name="email" type="email" required autocomplete="username"></label><label>Contraseña<input name="password" type="password" required autocomplete="current-password"></label><button>Ingresar</button></form></section><div id="panel" hidden><nav id="nav"></nav><div class="stats" id="stats"></div><section id="content"></section></div></main><script>
-const $=id=>document.getElementById(id),msg=s=>$('msg').textContent=s;let data,tab='Solicitudes';const labels={available:'Disponible',reserved:'Reservado',occupied:'Ocupado',pending:'Pendiente',confirmed:'Confirmada',cancelled:'Cancelada',expired:'Vencida',partial:'Parcial'};function el(tag,text,parent){const x=document.createElement(tag);if(text!=null)x.textContent=text;if(parent)parent.append(x);return x}function button(parent,text,fn){const b=el('button',text,parent);b.type='button';b.onclick=()=>run(fn);return b}async function api(path,body){const r=await fetch('/api/admin/'+path,{method:body===undefined?'GET':'POST',headers:body===undefined?{}:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error||'Error');return d}async function run(fn){try{msg('');await fn()}catch(e){msg(e.message)}}async function load(){data=await api('data');$('login').hidden=true;$('panel').hidden=false;render()}$('loginForm').onsubmit=e=>{e.preventDefault();run(async()=>{await api('login',Object.fromEntries(new FormData(e.target)));e.target.reset();await load()})};function render(){const nav=$('nav');nav.replaceChildren();for(const t of ['Solicitudes','Stands','Historial',...(data.user.role==='admin'?['Usuarios']:[])])button(nav,t,async()=>{tab=t;render()});button(nav,'Actualizar',load);button(nav,'Salir',async()=>{await api('logout',{});location.reload()});const stats=$('stats');stats.replaceChildren();for(const [name,n] of [['Total',data.stands.length],...['available','reserved','occupied'].map(s=>[labels[s],data.stands.filter(x=>x.status===s).length])]){const a=el('article',name,stats);el('strong',n,a)}const c=$('content');c.replaceChildren();el('h2',tab,c);if(tab==='Solicitudes'){for(const r of data.reservations){const a=el('article',null,c);el('h3',r.company_name+' · '+(labels[r.status]||r.status),a);el('p',`${r.full_name} | ${r.email} | ${r.phone}`,a);el('p',`Stands: ${r.stands||'—'} · Folio: ${r.folio}`,a);el('p','Vencimiento (UTC): '+r.expires_at,a);const notes=el('textarea',null,a);notes.value=r.sales_notes||'';button(a,'Guardar seguimiento',async()=>{await api('notes',{id:r.id,notes:notes.value});await load();msg('Seguimiento guardado')})}}else if(tab==='Stands'){const filter=el('input',null,c);filter.placeholder='Buscar stand o empresa';const wrap=el('div',null,c);wrap.className='scroll';const table=el('table',null,wrap);function rows(){table.replaceChildren();for(const s of data.stands.filter(s=>(s.stand_number+' '+(s.company_name||'')).toLowerCase().includes(filter.value.toLowerCase()))){const tr=el('tr',null,table);el('td',s.stand_number,tr);el('td',labels[s.status],tr);el('td',s.company_name||'—',tr);const td=el('td',null,tr);button(td,'Editar',async()=>{const status=prompt('Estado: available (disponible), reserved (reservado), occupied (ocupado)',s.status);if(!status)return;const company=status==='available'?'':prompt('Empresa',s.company_name||'');if(company===null)return;const reason=prompt('Motivo del cambio','Seguimiento comercial');if(reason===null)return;await api('stand',{id:s.id,status,company,reason});await load();msg('Stand actualizado')})}}filter.oninput=rows;rows()}else if(tab==='Historial'){for(const h of data.history){const a=el('article',null,c);el('strong',`${h.created_at} UTC · Stand ID ${h.stand_id} · ${h.action}`,a);el('p',`${labels[h.previous_status]||'—'} → ${labels[h.new_status]||'—'} | ${h.performed_by} | ${h.reason||''}`,a)}}else{run(async()=>{const d=await api('users');if(tab!=='Usuarios')return;for(const u of d.users){const a=el('article',`${u.email} · ${u.role} · ${u.active?'Activo':'Inactivo'}`,c);if(u.role==='sales')button(a,u.active?'Desactivar':'Activar',async()=>{await api('disable',{id:u.id,active:!u.active});render()})}const f=el('form',null,c);const email=el('input',null,f);email.type='email';email.placeholder='Correo del vendedor';email.required=true;const pass=el('input',null,f);pass.type='password';pass.placeholder='Contraseña (12 caracteres mínimo)';pass.minLength=12;pass.required=true;el('button','Crear vendedor',f);f.onsubmit=e=>{e.preventDefault();run(async()=>{await api('users',{email:email.value,password:pass.value});render();msg('Usuario creado')})}})}}load().catch(()=>{});
-</script></html>
+
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ExpoMining | Ventas</title>
+
+<style>
+*{box-sizing:border-box}
+
+body{
+  margin:0;
+  background:#101010;
+  color:#eee;
+  font:15px system-ui;
+}
+
+main{
+  max-width:1200px;
+  margin:auto;
+  padding:24px;
+}
+
+h1 span{color:#ff7900}
+
+section,article{
+  background:#1c1c1c;
+  border:1px solid #59472f;
+  border-radius:12px;
+  padding:18px;
+  margin:12px 0;
+}
+
+input,select,textarea,button{
+  font:inherit;
+  padding:10px;
+  border-radius:6px;
+  border:1px solid #666;
+  background:#292929;
+  color:white;
+  max-width:100%;
+}
+
+button{
+  background:#ff7900;
+  color:#111;
+  font-weight:700;
+  cursor:pointer;
+}
+
+button:hover{filter:brightness(1.1)}
+button:disabled{opacity:.5;cursor:not-allowed}
+
+label{
+  display:block;
+  margin:12px 0;
+}
+
+label input,label select,textarea{
+  display:block;
+  width:100%;
+  margin-top:6px;
+}
+
+nav,.stats{
+  display:flex;
+  gap:10px;
+  flex-wrap:wrap;
+}
+
+.stats article{
+  flex:1;
+  min-width:120px;
+}
+
+.stats strong{
+  font-size:28px;
+  display:block;
+}
+
+table{
+  border-collapse:collapse;
+  width:100%;
+}
+
+td,th{
+  padding:12px 10px;
+  text-align:left;
+  border-bottom:1px solid #444;
+}
+
+th{
+  color:#aaa;
+  font-size:13px;
+  text-transform:uppercase;
+}
+
+.scroll{overflow:auto}
+
+#login{
+  max-width:440px;
+  margin:40px auto;
+}
+
+#msg{
+  color:#ffc480;
+  white-space:pre-wrap;
+}
+
+small{color:#bbb}
+
+[hidden]{display:none!important}
+
+.status{
+  display:inline-block;
+  padding:6px 12px;
+  border-radius:20px;
+  font-size:13px;
+  font-weight:600;
+  white-space:nowrap;
+}
+
+.status.available{
+  color:#76e6a1;
+  background:#173b29;
+}
+
+.status.reserved{
+  color:#ffd08a;
+  background:#493319;
+}
+
+.status.occupied{
+  color:#ddd;
+  background:#080808;
+  border:1px solid #555;
+}
+
+dialog{
+  width:calc(100% - 32px);
+  max-width:480px;
+  background:#1c1c1c;
+  color:#eee;
+  border:1px solid #765331;
+  border-radius:16px;
+  padding:26px;
+  box-shadow:0 20px 80px #0009;
+}
+
+dialog::backdrop{
+  background:rgba(0,0,0,.75);
+  backdrop-filter:blur(3px);
+}
+
+dialog h2{
+  margin:0 0 8px;
+}
+
+.modal-description{
+  color:#aaa;
+  font-size:14px;
+  margin-bottom:22px;
+}
+
+.modal-actions{
+  display:flex;
+  justify-content:flex-end;
+  gap:10px;
+  margin-top:24px;
+}
+
+.secondary{
+  background:#303030;
+  color:#eee;
+}
+
+#editError{
+  color:#ff9d8d;
+  font-size:14px;
+}
+
+#standFilter{
+  width:100%;
+  max-width:350px;
+  margin-bottom:15px;
+}
+
+@media(max-width:600px){
+  main{padding:15px}
+  h1{font-size:24px}
+  dialog{padding:20px}
+  .modal-actions button{flex:1}
+  td,th{padding:10px 7px}
+}
+</style>
+</head>
+
+<body>
+
+<main>
+
+<h1>
+  <span>EXPO</span>MINING
+  <small> / Ventas 2027</small>
+</h1>
+
+<p id="msg" role="status"></p>
+
+<section id="login">
+  <h2>Iniciar sesión</h2>
+
+  <form id="loginForm">
+    <label>
+      Correo
+      <input name="email" type="email" required
+      autocomplete="username">
+    </label>
+
+    <label>
+      Contraseña
+      <input name="password" type="password" required
+      autocomplete="current-password">
+    </label>
+
+    <button>Ingresar</button>
+  </form>
+</section>
+
+<div id="panel" hidden>
+  <nav id="nav"></nav>
+  <div class="stats" id="stats"></div>
+  <section id="content"></section>
+</div>
+
+</main>
+
+<!-- Ventana de edición de stands -->
+
+<dialog id="editDialog">
+
+  <h2 id="editTitle">Editar stand</h2>
+
+  <p class="modal-description">
+    Actualiza el estado y la información comercial del espacio.
+  </p>
+
+  <form id="editForm">
+
+    <label>
+      Estado del stand
+
+      <select id="editStatus" required>
+        <option value="available">🟢 Disponible</option>
+        <option value="reserved">🟤 Reservado</option>
+        <option value="occupied">⚫ Ocupado / Vendido</option>
+      </select>
+    </label>
+
+    <label id="companyLabel">
+      Nombre de la empresa
+      <input id="editCompany"
+        type="text"
+        maxlength="250"
+        placeholder="Nombre de la empresa">
+    </label>
+
+    <label>
+      Motivo del cambio
+      <textarea id="editReason"
+        rows="3"
+        maxlength="500"
+        placeholder="Ej. Confirmación de venta"></textarea>
+    </label>
+
+    <p id="editError" role="alert"></p>
+
+    <div class="modal-actions">
+      <button type="button"
+        class="secondary"
+        id="cancelEdit">
+        Cancelar
+      </button>
+
+      <button type="submit" id="saveEdit">
+        Guardar cambios
+      </button>
+    </div>
+
+  </form>
+
+</dialog>
+
+<script>
+
+const $=id=>document.getElementById(id);
+const msg=s=>$('msg').textContent=s;
+
+let data;
+let tab='Solicitudes';
+let editingStand=null;
+let standSearch='';
+
+const labels={
+  available:'Disponible',
+  reserved:'Reservado',
+  occupied:'Ocupado',
+  pending:'Pendiente',
+  confirmed:'Confirmada',
+  cancelled:'Cancelada',
+  expired:'Vencida',
+  partial:'Parcial'
+};
+
+function el(tag,text,parent){
+  const x=document.createElement(tag);
+
+  if(text!=null)x.textContent=text;
+  if(parent)parent.append(x);
+
+  return x;
+}
+
+function button(parent,text,fn){
+  const b=el('button',text,parent);
+
+  b.type='button';
+  b.onclick=()=>run(fn);
+
+  return b;
+}
+
+async function api(path,body){
+
+  const r=await fetch('/api/admin/'+path,{
+    method:body===undefined?'GET':'POST',
+    headers:body===undefined?{}:{
+      'Content-Type':'application/json'
+    },
+    body:body===undefined
+      ?undefined
+      :JSON.stringify(body)
+  });
+
+  const d=await r.json();
+
+  if(!r.ok){
+    throw Error(d.error||'Error');
+  }
+
+  return d;
+}
+
+async function run(fn){
+  try{
+    msg('');
+    await fn();
+  }catch(e){
+    msg(e.message);
+  }
+}
+
+async function load(){
+
+  data=await api('data');
+
+  $('login').hidden=true;
+  $('panel').hidden=false;
+
+  render();
+}
+
+$('loginForm').onsubmit=e=>{
+
+  e.preventDefault();
+
+  run(async()=>{
+
+    await api(
+      'login',
+      Object.fromEntries(new FormData(e.target))
+    );
+
+    e.target.reset();
+
+    await load();
+  });
+};
+
+/* EDICIÓN DE STANDS */
+
+function updateCompanyField(){
+
+  const available=$('editStatus').value==='available';
+
+  $('companyLabel').hidden=available;
+  $('editCompany').disabled=available;
+  $('editCompany').required=!available;
+}
+
+function openStandEditor(s){
+
+  editingStand=s;
+
+  $('editTitle').textContent='Editar stand '+s.stand_number;
+  $('editStatus').value=s.status;
+  $('editCompany').value=s.company_name||'';
+  $('editReason').value='Seguimiento comercial';
+  $('editError').textContent='';
+
+  updateCompanyField();
+
+  $('editDialog').showModal();
+}
+
+$('editStatus').onchange=updateCompanyField;
+
+$('cancelEdit').onclick=()=>{
+  $('editDialog').close();
+};
+
+$('editDialog').addEventListener('cancel',e=>{
+  if($('saveEdit').disabled)e.preventDefault();
+});
+
+$('editDialog').addEventListener('close',()=>{
+  editingStand=null;
+  $('editError').textContent='';
+});
+
+$('editForm').onsubmit=async e=>{
+
+  e.preventDefault();
+
+  if(!editingStand)return;
+
+  const status=$('editStatus').value;
+
+  const company=status==='available'
+    ?''
+    :$('editCompany').value.trim();
+
+  const reason=$('editReason').value.trim()
+    ||'Seguimiento comercial';
+
+  $('editError').textContent='';
+
+  if(status!=='available'&&!company){
+
+    $('editError').textContent=
+      'Debes indicar el nombre de la empresa.';
+
+    return;
+  }
+
+  $('saveEdit').disabled=true;
+  $('cancelEdit').disabled=true;
+  $('saveEdit').textContent='Guardando...';
+
+  try{
+
+    await api('stand',{
+      id:editingStand.id,
+      status,
+      company,
+      reason
+    });
+
+    $('editDialog').close();
+
+    try{
+      await load();
+      msg('Stand actualizado correctamente');
+    }catch(e){
+      msg('El cambio se guardó. Pulsa Actualizar para recargar los datos.');
+    }
+
+  }catch(e){
+
+    $('editError').textContent=e.message;
+
+  }finally{
+
+    $('saveEdit').disabled=false;
+    $('cancelEdit').disabled=false;
+    $('saveEdit').textContent='Guardar cambios';
+  }
+};
+
+/* PANEL ADMINISTRATIVO */
+
+function render(){
+
+  const nav=$('nav');
+  nav.replaceChildren();
+
+  const tabs=[
+    'Solicitudes',
+    'Stands',
+    'Historial',
+    ...(data.user.role==='admin'?['Usuarios']:[])
+  ];
+
+  for(const t of tabs){
+
+    button(nav,t,async()=>{
+      tab=t;
+      render();
+    });
+  }
+
+  button(nav,'Actualizar',load);
+
+  button(nav,'Salir',async()=>{
+    await api('logout',{});
+    location.reload();
+  });
+
+  /* ESTADÍSTICAS */
+
+  const stats=$('stats');
+
+  stats.replaceChildren();
+
+  const counters=[
+    ['Total',data.stands.length],
+
+    ...['available','reserved','occupied'].map(s=>[
+      labels[s],
+      data.stands.filter(x=>x.status===s).length
+    ])
+  ];
+
+  for(const [name,n] of counters){
+
+    const a=el('article',name,stats);
+    el('strong',n,a);
+  }
+
+  const c=$('content');
+
+  c.replaceChildren();
+
+  el('h2',tab,c);
+
+  /* SOLICITUDES */
+
+  if(tab==='Solicitudes'){
+
+    if(!data.reservations.length){
+      el('p','No hay solicitudes registradas.',c);
+    }
+
+    for(const r of data.reservations){
+
+      const a=el('article',null,c);
+
+      el(
+        'h3',
+        r.company_name+' · '+(labels[r.status]||r.status),
+        a
+      );
+
+      el(
+        'p',
+        `${r.full_name} | ${r.email} | ${r.phone}`,
+        a
+      );
+
+      el(
+        'p',
+        `Stands: ${r.stands||'—'} · Folio: ${r.folio}`,
+        a
+      );
+
+      el('p','Vencimiento (UTC): '+r.expires_at,a);
+
+      const notes=el('textarea',null,a);
+
+      notes.value=r.sales_notes||'';
+      notes.placeholder='Notas de seguimiento comercial';
+
+      button(a,'Guardar seguimiento',async()=>{
+
+        await api('notes',{
+          id:r.id,
+          notes:notes.value
+        });
+
+        await load();
+
+        msg('Seguimiento guardado');
+      });
+    }
+
+  /* STANDS */
+
+  }else if(tab==='Stands'){
+
+    const filter=el('input',null,c);
+
+    filter.id='standFilter';
+    filter.placeholder='Buscar stand o empresa';
+    filter.value=standSearch;
+
+    const wrap=el('div',null,c);
+    wrap.className='scroll';
+
+    const table=el('table',null,wrap);
+
+    function rows(){
+
+      table.replaceChildren();
+
+      const thead=el('thead',null,table);
+      const header=el('tr',null,thead);
+
+      for(const title of [
+        'Stand',
+        'Estado',
+        'Empresa',
+        'Acciones'
+      ]){
+        el('th',title,header);
+      }
+
+      const tbody=el('tbody',null,table);
+
+      const filtered=data.stands.filter(s=>
+        (
+          s.stand_number+' '+(s.company_name||'')
+        ).toLowerCase().includes(
+          filter.value.toLowerCase()
+        )
+      );
+
+      for(const s of filtered){
+
+        const tr=el('tr',null,tbody);
+
+        el('td',s.stand_number,tr);
+
+        const statusCell=el('td',null,tr);
+
+        const badge=el(
+          'span',
+          labels[s.status]||s.status,
+          statusCell
+        );
+
+        badge.className='status '+s.status;
+
+        el('td',s.company_name||'—',tr);
+
+        const td=el('td',null,tr);
+
+        button(td,'Editar',async()=>{
+          openStandEditor(s);
+        });
+      }
+
+      if(!filtered.length){
+
+        const tr=el('tr',null,tbody);
+        const td=el('td','No se encontraron stands.',tr);
+
+        td.colSpan=4;
+      }
+    }
+
+    filter.oninput=()=>{
+
+      standSearch=filter.value;
+
+      rows();
+    };
+
+    rows();
+
+  /* HISTORIAL */
+
+  }else if(tab==='Historial'){
+
+    if(!data.history.length){
+      el('p','No hay movimientos registrados.',c);
+    }
+
+    for(const h of data.history){
+
+      const a=el('article',null,c);
+
+      el(
+        'strong',
+        `${h.created_at} UTC · Stand ID ${h.stand_id} · ${h.action}`,
+        a
+      );
+
+      el(
+        'p',
+        `${labels[h.previous_status]||'—'} → ${labels[h.new_status]||'—'} | ${h.performed_by||'Sistema'} | ${h.reason||''}`,
+        a
+      );
+    }
+
+  /* USUARIOS */
+
+  }else if(tab==='Usuarios'&&data.user.role==='admin'){
+
+    run(async()=>{
+
+      const d=await api('users');
+
+      if(tab!=='Usuarios')return;
+
+      for(const u of d.users){
+
+        const a=el(
+          'article',
+          `${u.email} · ${u.role} · ${u.active?'Activo':'Inactivo'}`,
+          c
+        );
+
+        if(u.role==='sales'){
+
+          button(
+            a,
+            u.active?'Desactivar':'Activar',
+            async()=>{
+
+              await api('disable',{
+                id:u.id,
+                active:!u.active
+              });
+
+              render();
+            }
+          );
+        }
+      }
+
+      const f=el('form',null,c);
+
+      const email=el('input',null,f);
+
+      email.type='email';
+      email.placeholder='Correo del vendedor';
+      email.required=true;
+
+      const pass=el('input',null,f);
+
+      pass.type='password';
+      pass.placeholder='Contraseña (12 caracteres mínimo)';
+      pass.minLength=12;
+      pass.required=true;
+
+      el('button','Crear vendedor',f);
+
+      f.onsubmit=e=>{
+
+        e.preventDefault();
+
+        run(async()=>{
+
+          await api('users',{
+            email:email.value,
+            password:pass.value
+          });
+
+          render();
+
+          msg('Usuario creado');
+        });
+      };
+    });
+  }
+}
+
+load().catch(()=>{});
+
+</script>
+
+</body>
+</html>
