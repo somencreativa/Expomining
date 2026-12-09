@@ -1,3 +1,4 @@
+import { crm } from "./crm.js";
 
 const enc = new TextEncoder();
 
@@ -262,6 +263,10 @@ export async function admin(req, env, expire) {
     return reply({
       error: 'Inicia sesión'
     }, 401);
+  }
+
+  if (p === '/crm' || p.startsWith('/crm/')) {
+    return await crm(req, db, user, p, reply);
   }
 
   // ==========================================
