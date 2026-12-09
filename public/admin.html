@@ -204,6 +204,8 @@ dialog h2{
 .map-details{overflow-wrap:anywhere}
 .map-details p{margin:7px 0}
 
+
+.dash-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px}.dash-grid article{margin:0 0 12px}.dash-grid strong{display:block;font-size:1.6rem;margin-top:8px;overflow-wrap:anywhere}.dash-track{height:10px;background:#333;border-radius:8px;overflow:hidden}.dash-track div{height:100%}
 </style>
 </head>
 
@@ -308,7 +310,7 @@ const $=id=>document.getElementById(id);
 const msg=s=>$('msg').textContent=s;
 
 let data;
-let tab='Solicitudes';
+let tab='Dashboard';
 let editingStand=null;
 let standSearch='';
 
@@ -562,12 +564,34 @@ async function renderCRM(c){
  }}search.oninput=draw;filter.onchange=draw;draw();
 }
 
+async function renderDashboard(c){
+ const d=await api('crm'); if(tab!=='Dashboard'||!c.isConnected)return;
+ const os=d.opportunities, active=os.filter(o=>!['won','lost'].includes(o.stage));
+ const money=n=>new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(n);
+ const sum=xs=>xs.reduce((n,o)=>n+(Number(o.estimated_value)||0),0);
+ const total=data.stands.length, occupied=data.stands.filter(s=>s.status==='occupied').length;
+ const today=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Mazatlan',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
+ const day=['year','month','day'].map(k=>today.find(p=>p.type===k).value).join('-');
+ const due=active.filter(o=>o.next_contact_at&&o.next_contact_at.slice(0,10)<=day).sort((a,b)=>a.next_contact_at.localeCompare(b.next_contact_at));
+ const exp=data.reservations.filter(r=>r.status==='pending'&&data.stands.some(s=>s.reservation_id===r.id&&s.status==='reserved')).map(r=>({...r,when:Date.parse(r.expires_at.replace(' ','T')+'Z')})).filter(r=>r.when>Date.now()&&r.when-Date.now()<=86400000).sort((a,b)=>a.when-b.when);
+ const cards=el('div',null,c);cards.className='dash-grid';
+ for(const [label,value] of [['Ocupación',total?(occupied/total*100).toFixed(2)+'%':'0%'],['Prospectos',os.length],['Potencial abierto',money(sum(active))],['Valor contratado (CRM)',money(sum(os.filter(o=>o.stage==='won')))],['Contactos hoy',due.filter(o=>o.next_contact_at.slice(0,10)===day).length],['Contactos atrasados',due.filter(o=>o.next_contact_at.slice(0,10)<day).length]]){const a=el('article',null,cards);el('div',label,a);el('strong',value,a);}
+ const bar=(parent,label,n,max,color)=>{el('p',label+' · '+n,parent);const track=el('div',null,parent);track.className='dash-track';const fill=el('div',null,track);fill.style.width=(max?100*n/max:0)+'%';fill.style.background=color;};
+ const charts=el('div',null,c);charts.className='dash-grid';const a=el('article',null,charts);el('h3','Disponibilidad',a);for(const [k,color] of [['available','#245e4e'],['reserved','#a06a25'],['occupied','#777']])bar(a,labels[k],data.stands.filter(s=>s.status===k).length,total,color);
+ const b=el('article',null,charts);el('h3','Embudo comercial',b);for(const [k,label] of Object.entries(crmStages))bar(b,label,os.filter(o=>o.stage===k).length,os.length,'#ff8500');
+ const f=el('article',null,c);el('h3','Seguimientos pendientes y atrasados',f);if(!due.length)el('p','Sin seguimientos pendientes.',f);for(const o of due){el('p',o.company_name+' · '+o.next_contact_at.slice(0,10)+' · '+(o.next_contact_at.slice(0,10)<day?'Atrasado':'Hoy')+' · '+(d.users.find(u=>u.id===o.assigned_user_id)?.email||'Sin responsable'),f);}button(f,'Abrir CRM',async()=>{tab='CRM comercial';render();});
+ const e=el('article',null,c);el('h3','Reservas próximas a vencer (24 horas)',e);if(!exp.length)el('p','Sin reservas próximas a vencer.',e);for(const r of exp)el('p',r.company_name+' · '+r.stands+' · '+new Date(r.when).toLocaleString('es-MX',{timeZone:'America/Mazatlan'})+' (Mazatlán)',e);
+ button(e,'Abrir solicitudes',async()=>{tab='Solicitudes';render();});
+ el('p','Importes capturados en CRM; no equivalen a pagos verificados. Fechas comerciales en horario de Mazatlán.',c);
+}
+
 function render(){
 
   const nav=$('nav');
   nav.replaceChildren();
 
   const tabs=[
+    'Dashboard',
     'Solicitudes',
     'Stands',
     'Plano interactivo',
@@ -617,6 +641,8 @@ function render(){
   c.replaceChildren();
 
   el('h2',tab,c);
+
+  if(tab==='Dashboard'){ run(()=>renderDashboard(c)); return; }
 
   if(tab==='CRM comercial'){ run(()=>renderCRM(c)); return; }
 
