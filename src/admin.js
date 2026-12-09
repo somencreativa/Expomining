@@ -1,22 +1,653 @@
-const enc=new TextEncoder();
-const hex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('');
-const random=()=>hex(crypto.getRandomValues(new Uint8Array(32)));
-const digest=async s=>hex(await crypto.subtle.digest('SHA-256',enc.encode(s)));
-async function hash(p,s){const k=await crypto.subtle.importKey('raw',enc.encode(p),'PBKDF2',false,['deriveBits']);return hex(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:enc.encode(s),iterations:600000},k,256));}
-const equal=(a,b)=>{let n=a.length^b.length;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^(b.charCodeAt(i)||0);return n===0;};
-const reply=(d,status=200,headers={})=>Response.json(d,{status,headers:{'Cache-Control':'no-store',...headers}});
-const cookie=(t,age)=>`expo_session=${t}; Path=/api/admin; HttpOnly; Secure; SameSite=Strict; Max-Age=${age}`;
-export async function admin(req,env,expire){const u=new URL(req.url),p=u.pathname.replace('/api/admin',''),db=env.DB,m=req.method;
-if(m!=='GET'&&req.headers.get('Origin')!==u.origin)return reply({error:'Origen inválido'},403);
-if(p==='/login'&&m==='POST'){const b=await req.json(),email=String(b.email||'').trim().toLowerCase(),pass=String(b.password||'');if(email.length>254||pass.length>256)return reply({error:'Datos inválidos'},400);
-const key=await digest(req.headers.get('CF-Connecting-IP')||'unknown'),now=Math.floor(Date.now()/1000);const limit=await db.prepare('INSERT INTO admin_login_limits VALUES (?,1,?) ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN window_start<? THEN 1 ELSE attempts+1 END,window_start=CASE WHEN window_start<? THEN excluded.window_start ELSE window_start END RETURNING attempts').bind(key,now,now-900,now-900).first();if(limit.attempts>10)return reply({error:'Intenta en 15 minutos'},429);
-let user=await db.prepare('SELECT * FROM admin_users WHERE email=? AND active=1').bind(email).first();
-if(!user&&env.ADMIN_EMAIL&&env.ADMIN_PASSWORD&&email===env.ADMIN_EMAIL.toLowerCase()&&pass.length>=12&&equal(pass,env.ADMIN_PASSWORD)){const salt=random();await db.prepare("INSERT OR IGNORE INTO admin_users(email,password_hash,salt,role) VALUES (?,?,?,'admin')").bind(email,await hash(pass,salt),salt).run();user=await db.prepare('SELECT * FROM admin_users WHERE email=? AND active=1').bind(email).first();}
-const calculated=await hash(pass,user?.salt||'dummy-salt');if(!user||!equal(calculated,user.password_hash))return reply({error:'Credenciales incorrectas'},401);const t=random();await db.batch([db.prepare('DELETE FROM admin_sessions WHERE expires_at<=CURRENT_TIMESTAMP'),db.prepare("INSERT INTO admin_sessions VALUES (?,?,datetime('now','+8 hours'))").bind(await digest(t),user.id)]);return reply({email:user.email,role:user.role},200,{'Set-Cookie':cookie(t,28800)});}
-const t=req.headers.get('Cookie')?.match(/(?:^|;\s*)expo_session=([a-f0-9]{64})(?:;|$)/)?.[1];const token=t?await digest(t):'';const user=await db.prepare('SELECT u.id,u.email,u.role FROM admin_sessions s JOIN admin_users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>CURRENT_TIMESTAMP AND u.active=1').bind(token).first();if(!user)return reply({error:'Inicia sesión'},401);
-if(p==='/logout'&&m==='POST'){await db.prepare('DELETE FROM admin_sessions WHERE token_hash=?').bind(token).run();return reply({},200,{'Set-Cookie':cookie('',0)});}
-if(p==='/data'&&m==='GET'){await expire(db);const [s,r,l]=await db.batch([db.prepare('SELECT * FROM stands ORDER BY id'),db.prepare('SELECT r.*, (SELECT group_concat(s.stand_number) FROM reservation_stands rs JOIN stands s ON s.id=rs.stand_id WHERE rs.reservation_id=r.id) AS stands FROM reservations r ORDER BY r.id DESC'),db.prepare('SELECT * FROM activity_log ORDER BY id DESC LIMIT 500')]);return reply({user,stands:s.results,reservations:r.results,history:l.results});}
-if(p==='/stand'&&m==='POST'){const b=await req.json();if(!['available','reserved','occupied'].includes(b.status)||!Number.isInteger(b.id))return reply({error:'Datos inválidos'},400);await expire(db);const s=await db.prepare('SELECT * FROM stands WHERE id=?').bind(b.id).first();if(!s)return reply({error:'Stand inexistente'},404);const company=String(b.company||s.company_name||'').trim();if(b.status!=='available'&&(!company||company.length>250))return reply({error:'Indica la empresa'},400);const reason=String(b.reason||'Cambio comercial').slice(0,500);const result=await db.batch([db.prepare("INSERT INTO activity_log(stand_id,reservation_id,action,previous_status,new_status,performed_by,reason) SELECT id,reservation_id,'manual',status,?,?,? FROM stands WHERE id=? AND status=? AND reservation_id IS ? AND updated_at IS ?").bind(b.status,user.email,reason,s.id,s.status,s.reservation_id,s.updated_at),db.prepare("UPDATE stands SET status=?,company_name=?,reservation_id=CASE WHEN ?='available' THEN NULL ELSE reservation_id END,reserved_at=CASE WHEN ?='reserved' THEN CURRENT_TIMESTAMP ELSE NULL END,expires_at=CASE WHEN ?='reserved' THEN datetime('now','+72 hours') ELSE NULL END,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status=? AND reservation_id IS ? AND updated_at IS ?").bind(b.status,b.status==='available'?null:company,b.status,b.status,b.status,s.id,s.status,s.reservation_id,s.updated_at),db.prepare("UPDATE reservations SET status=CASE WHEN NOT EXISTS(SELECT 1 FROM stands WHERE reservation_id=reservations.id) THEN 'cancelled' WHEN NOT EXISTS(SELECT 1 FROM stands WHERE reservation_id=reservations.id AND status='reserved') THEN 'confirmed' WHEN EXISTS(SELECT 1 FROM stands WHERE reservation_id=reservations.id AND status='occupied') THEN 'partial' ELSE 'pending' END,expires_at=COALESCE((SELECT MAX(expires_at) FROM stands WHERE reservation_id=reservations.id),expires_at),updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(s.reservation_id)]);return result[1].meta.changes?reply({ok:true}):reply({error:'El stand cambió; actualiza'},409);}
-if(p==='/notes'&&m==='POST'){const b=await req.json();await db.prepare('UPDATE reservations SET sales_notes=?,assigned_to=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').bind(String(b.notes||'').slice(0,4000),user.email,Number(b.id)).run();return reply({ok:true});}
-if(p==='/users'&&user.role==='admin'){if(m==='GET')return reply({users:(await db.prepare('SELECT id,email,role,active FROM admin_users').all()).results});if(m==='POST'){const b=await req.json(),email=String(b.email||'').trim().toLowerCase(),pass=String(b.password||'');if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||pass.length<12||pass.length>256)return reply({error:'Correo o contraseña inválidos (mínimo 12 caracteres)'},400);const salt=random();await db.prepare("INSERT INTO admin_users(email,password_hash,salt,role) VALUES (?,?,?,'sales')").bind(email,await hash(pass,salt),salt).run();return reply({ok:true});}}
-if(p==='/disable'&&m==='POST'&&user.role==='admin'){const b=await req.json();await db.batch([db.prepare("UPDATE admin_users SET active=? WHERE id=? AND role='sales'").bind(b.active?1:0,Number(b.id)),db.prepare("DELETE FROM admin_sessions WHERE user_id IN (SELECT id FROM admin_users WHERE id=? AND role='sales')").bind(Number(b.id))]);return reply({ok:true});}return reply({error:'Ruta no autorizada'},403);}
+
+const enc = new TextEncoder();
+
+const hex = b =>
+  Array.from(
+    new Uint8Array(b),
+    x => x.toString(16).padStart(2, '0')
+  ).join('');
+
+const random = () =>
+  hex(crypto.getRandomValues(new Uint8Array(32)));
+
+const digest = async s =>
+  hex(await crypto.subtle.digest(
+    'SHA-256',
+    enc.encode(s)
+  ));
+
+// Hash de contraseña compatible con Cloudflare Workers
+async function hash(p, s) {
+  const k = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(p),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+
+  return hex(
+    await crypto.subtle.deriveBits(
+      {
+        name: 'PBKDF2',
+        hash: 'SHA-256',
+        salt: enc.encode(s),
+        iterations: 100000
+      },
+      k,
+      256
+    )
+  );
+}
+
+// Comparación de credenciales
+const equal = (a, b) => {
+  let n = a.length ^ b.length;
+
+  for (let i = 0; i < a.length; i++) {
+    n |= a.charCodeAt(i) ^ (b.charCodeAt(i) || 0);
+  }
+
+  return n === 0;
+};
+
+// Respuestas JSON
+const reply = (d, status = 200, headers = {}) =>
+  Response.json(d, {
+    status,
+    headers: {
+      'Cache-Control': 'no-store',
+      ...headers
+    }
+  });
+
+// Cookie segura de sesión
+const cookie = (t, age) =>
+  `expo_session=${t}; Path=/api/admin; HttpOnly; Secure; SameSite=Strict; Max-Age=${age}`;
+
+// API administrativa
+export async function admin(req, env, expire) {
+
+  const u = new URL(req.url);
+  const p = u.pathname.replace('/api/admin', '');
+  const db = env.DB;
+  const m = req.method;
+
+  // Validación de origen
+  if (
+    m !== 'GET' &&
+    req.headers.get('Origin') !== u.origin
+  ) {
+    return reply({
+      error: 'Origen inválido'
+    }, 403);
+  }
+
+  // ==========================================
+  // INICIO DE SESIÓN
+  // ==========================================
+
+  if (p === '/login' && m === 'POST') {
+
+    const b = await req.json();
+
+    const email = String(b.email || '')
+      .trim()
+      .toLowerCase();
+
+    const pass = String(b.password || '');
+
+    if (
+      !email ||
+      !pass ||
+      email.length > 254 ||
+      pass.length > 256
+    ) {
+      return reply({
+        error: 'Datos inválidos'
+      }, 400);
+    }
+
+    // Protección contra intentos repetidos
+    const key = await digest(
+      req.headers.get('CF-Connecting-IP') || 'unknown'
+    );
+
+    const now = Math.floor(Date.now() / 1000);
+
+    const limit = await db.prepare(`
+      INSERT INTO admin_login_limits
+      VALUES (?, 1, ?)
+      ON CONFLICT(key) DO UPDATE SET
+        attempts = CASE
+          WHEN window_start < ? THEN 1
+          ELSE attempts + 1
+        END,
+        window_start = CASE
+          WHEN window_start < ?
+          THEN excluded.window_start
+          ELSE window_start
+        END
+      RETURNING attempts
+    `).bind(
+      key,
+      now,
+      now - 900,
+      now - 900
+    ).first();
+
+    if (limit.attempts > 10) {
+      return reply({
+        error: 'Demasiados intentos. Intenta en 15 minutos.'
+      }, 429);
+    }
+
+    // Buscar usuario activo
+    let user = await db.prepare(`
+      SELECT *
+      FROM admin_users
+      WHERE email = ?
+      AND active = 1
+    `).bind(email).first();
+
+    // Creación inicial del administrador
+    // mediante los secretos de Cloudflare
+    if (
+      !user &&
+      env.ADMIN_EMAIL &&
+      env.ADMIN_PASSWORD &&
+      email === env.ADMIN_EMAIL.trim().toLowerCase() &&
+      pass.length >= 12 &&
+      equal(pass, env.ADMIN_PASSWORD)
+    ) {
+
+      const salt = random();
+      const passwordHash = await hash(pass, salt);
+
+      await db.prepare(`
+        INSERT OR IGNORE INTO admin_users (
+          email,
+          password_hash,
+          salt,
+          role
+        )
+        VALUES (?, ?, ?, 'admin')
+      `).bind(
+        email,
+        passwordHash,
+        salt
+      ).run();
+
+      user = await db.prepare(`
+        SELECT *
+        FROM admin_users
+        WHERE email = ?
+        AND active = 1
+      `).bind(email).first();
+    }
+
+    // Validación de contraseña
+    const calculated = await hash(
+      pass,
+      user?.salt || 'dummy-salt'
+    );
+
+    if (
+      !user ||
+      !equal(calculated, user.password_hash)
+    ) {
+      return reply({
+        error: 'Credenciales incorrectas'
+      }, 401);
+    }
+
+    // Crear sesión de ocho horas
+    const t = random();
+
+    await db.batch([
+
+      db.prepare(`
+        DELETE FROM admin_sessions
+        WHERE expires_at <= CURRENT_TIMESTAMP
+      `),
+
+      db.prepare(`
+        INSERT INTO admin_sessions
+        VALUES (
+          ?,
+          ?,
+          datetime('now', '+8 hours')
+        )
+      `).bind(
+        await digest(t),
+        user.id
+      )
+
+    ]);
+
+    return reply({
+      email: user.email,
+      role: user.role
+    }, 200, {
+      'Set-Cookie': cookie(t, 28800)
+    });
+  }
+
+  // ==========================================
+  // VALIDACIÓN DE SESIÓN
+  // ==========================================
+
+  const t = req.headers
+    .get('Cookie')
+    ?.match(
+      /(?:^|;\s*)expo_session=([a-f0-9]{64})(?:;|$)/
+    )?.[1];
+
+  const token = t ? await digest(t) : '';
+
+  const user = await db.prepare(`
+    SELECT
+      u.id,
+      u.email,
+      u.role
+    FROM admin_sessions s
+    JOIN admin_users u
+      ON u.id = s.user_id
+    WHERE s.token_hash = ?
+    AND s.expires_at > CURRENT_TIMESTAMP
+    AND u.active = 1
+  `).bind(token).first();
+
+  if (!user) {
+    return reply({
+      error: 'Inicia sesión'
+    }, 401);
+  }
+
+  // ==========================================
+  // CERRAR SESIÓN
+  // ==========================================
+
+  if (p === '/logout' && m === 'POST') {
+
+    await db.prepare(`
+      DELETE FROM admin_sessions
+      WHERE token_hash = ?
+    `).bind(token).run();
+
+    return reply({}, 200, {
+      'Set-Cookie': cookie('', 0)
+    });
+  }
+
+  // ==========================================
+  // DATOS DEL PANEL ADMINISTRATIVO
+  // ==========================================
+
+  if (p === '/data' && m === 'GET') {
+
+    await expire(db);
+
+    const [s, r, l] = await db.batch([
+
+      db.prepare(`
+        SELECT *
+        FROM stands
+        ORDER BY id
+      `),
+
+      db.prepare(`
+        SELECT r.*,
+          (
+            SELECT group_concat(s.stand_number)
+            FROM reservation_stands rs
+            JOIN stands s
+              ON s.id = rs.stand_id
+            WHERE rs.reservation_id = r.id
+          ) AS stands
+        FROM reservations r
+        ORDER BY r.id DESC
+      `),
+
+      db.prepare(`
+        SELECT *
+        FROM activity_log
+        ORDER BY id DESC
+        LIMIT 500
+      `)
+
+    ]);
+
+    return reply({
+      user,
+      stands: s.results,
+      reservations: r.results,
+      history: l.results
+    });
+  }
+
+  // ==========================================
+  // MODIFICAR ESTADO DE UN STAND
+  // ==========================================
+
+  if (p === '/stand' && m === 'POST') {
+
+    const b = await req.json();
+
+    if (
+      !['available', 'reserved', 'occupied']
+        .includes(b.status) ||
+      !Number.isInteger(b.id)
+    ) {
+      return reply({
+        error: 'Datos inválidos'
+      }, 400);
+    }
+
+    await expire(db);
+
+    const s = await db.prepare(`
+      SELECT *
+      FROM stands
+      WHERE id = ?
+    `).bind(b.id).first();
+
+    if (!s) {
+      return reply({
+        error: 'Stand inexistente'
+      }, 404);
+    }
+
+    const company = String(
+      b.company || s.company_name || ''
+    ).trim();
+
+    if (
+      b.status !== 'available' &&
+      (!company || company.length > 250)
+    ) {
+      return reply({
+        error: 'Indica la empresa'
+      }, 400);
+    }
+
+    const reason = String(
+      b.reason || 'Cambio comercial'
+    ).slice(0, 500);
+
+    const result = await db.batch([
+
+      // Registrar movimiento
+      db.prepare(`
+        INSERT INTO activity_log (
+          stand_id,
+          reservation_id,
+          action,
+          previous_status,
+          new_status,
+          performed_by,
+          reason
+        )
+        SELECT
+          id,
+          reservation_id,
+          'manual',
+          status,
+          ?,
+          ?,
+          ?
+        FROM stands
+        WHERE id = ?
+        AND status = ?
+        AND reservation_id IS ?
+        AND updated_at IS ?
+      `).bind(
+        b.status,
+        user.email,
+        reason,
+        s.id,
+        s.status,
+        s.reservation_id,
+        s.updated_at
+      ),
+
+      // Actualizar stand
+      db.prepare(`
+        UPDATE stands
+        SET
+          status = ?,
+          company_name = ?,
+
+          reservation_id = CASE
+            WHEN ? = 'available' THEN NULL
+            ELSE reservation_id
+          END,
+
+          reserved_at = CASE
+            WHEN ? = 'reserved'
+            THEN CURRENT_TIMESTAMP
+            ELSE NULL
+          END,
+
+          expires_at = CASE
+            WHEN ? = 'reserved'
+            THEN datetime('now', '+72 hours')
+            ELSE NULL
+          END,
+
+          updated_at = CURRENT_TIMESTAMP
+
+        WHERE id = ?
+        AND status = ?
+        AND reservation_id IS ?
+        AND updated_at IS ?
+      `).bind(
+        b.status,
+        b.status === 'available' ? null : company,
+        b.status,
+        b.status,
+        b.status,
+        s.id,
+        s.status,
+        s.reservation_id,
+        s.updated_at
+      ),
+
+      // Actualizar estado de la reservación
+      db.prepare(`
+        UPDATE reservations
+        SET status = CASE
+
+          WHEN NOT EXISTS (
+            SELECT 1 FROM stands
+            WHERE reservation_id = reservations.id
+          ) THEN 'cancelled'
+
+          WHEN NOT EXISTS (
+            SELECT 1 FROM stands
+            WHERE reservation_id = reservations.id
+            AND status = 'reserved'
+          ) THEN 'confirmed'
+
+          WHEN EXISTS (
+            SELECT 1 FROM stands
+            WHERE reservation_id = reservations.id
+            AND status = 'occupied'
+          ) THEN 'partial'
+
+          ELSE 'pending'
+        END,
+
+        expires_at = COALESCE(
+          (
+            SELECT MAX(expires_at)
+            FROM stands
+            WHERE reservation_id = reservations.id
+          ),
+          expires_at
+        ),
+
+        updated_at = CURRENT_TIMESTAMP
+
+        WHERE id = ?
+      `).bind(s.reservation_id)
+
+    ]);
+
+    return result[1].meta.changes
+      ? reply({ ok: true })
+      : reply({
+          error: 'El stand cambió; actualiza'
+        }, 409);
+  }
+
+  // ==========================================
+  // NOTAS Y SEGUIMIENTO COMERCIAL
+  // ==========================================
+
+  if (p === '/notes' && m === 'POST') {
+
+    const b = await req.json();
+
+    await db.prepare(`
+      UPDATE reservations
+      SET
+        sales_notes = ?,
+        assigned_to = ?,
+        updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).bind(
+      String(b.notes || '').slice(0, 4000),
+      user.email,
+      Number(b.id)
+    ).run();
+
+    return reply({
+      ok: true
+    });
+  }
+
+  // ==========================================
+  // ADMINISTRACIÓN DE USUARIOS
+  // ==========================================
+
+  if (p === '/users' && user.role === 'admin') {
+
+    // Consultar usuarios
+    if (m === 'GET') {
+
+      const users = await db.prepare(`
+        SELECT
+          id,
+          email,
+          role,
+          active
+        FROM admin_users
+      `).all();
+
+      return reply({
+        users: users.results
+      });
+    }
+
+    // Crear vendedor
+    if (m === 'POST') {
+
+      const b = await req.json();
+
+      const email = String(b.email || '')
+        .trim()
+        .toLowerCase();
+
+      const pass = String(b.password || '');
+
+      if (
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+        email.length > 254 ||
+        pass.length < 12 ||
+        pass.length > 256
+      ) {
+        return reply({
+          error: 'Correo o contraseña inválidos (mínimo 12 caracteres)'
+        }, 400);
+      }
+
+      const existing = await db.prepare(`
+        SELECT id
+        FROM admin_users
+        WHERE email = ?
+      `).bind(email).first();
+
+      if (existing) {
+        return reply({
+          error: 'El correo ya está registrado'
+        }, 409);
+      }
+
+      const salt = random();
+
+      await db.prepare(`
+        INSERT INTO admin_users (
+          email,
+          password_hash,
+          salt,
+          role
+        )
+        VALUES (?, ?, ?, 'sales')
+      `).bind(
+        email,
+        await hash(pass, salt),
+        salt
+      ).run();
+
+      return reply({
+        ok: true
+      });
+    }
+  }
+
+  // ==========================================
+  // ACTIVAR O DESACTIVAR VENDEDORES
+  // ==========================================
+
+  if (
+    p === '/disable' &&
+    m === 'POST' &&
+    user.role === 'admin'
+  ) {
+
+    const b = await req.json();
+
+    await db.batch([
+
+      db.prepare(`
+        UPDATE admin_users
+        SET active = ?
+        WHERE id = ?
+        AND role = 'sales'
+      `).bind(
+        b.active ? 1 : 0,
+        Number(b.id)
+      ),
+
+      db.prepare(`
+        DELETE FROM admin_sessions
+        WHERE user_id IN (
+          SELECT id
+          FROM admin_users
+          WHERE id = ?
+          AND role = 'sales'
+        )
+      `).bind(Number(b.id))
+
+    ]);
+
+    return reply({
+      ok: true
+    });
+  }
+
+  return reply({
+    error: 'Ruta no autorizada'
+  }, 403);
+}
