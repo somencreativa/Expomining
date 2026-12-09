@@ -15,5 +15,10 @@
       "database_name": "expomining-db",
       "database_id": "4976fc77-d979-43eb-b36a-409dae3381ed"
     }
-  ]
+  ],
+  "triggers": {
+    "crons": [
+      "*/5 * * * *"
+    ]
+  }
 }
