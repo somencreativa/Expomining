@@ -1,0 +1,19 @@
+{
+  "name": "expomining",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-08",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/api/*"
+    ]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "expomining-db",
+      "database_id": "4976fc77-d979-43eb-b36a-409dae3381ed"
+    }
+  ]
+}
