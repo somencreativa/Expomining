@@ -1,6 +1,11 @@
 
 import { admin } from "./admin.js";
 
+import {
+  reservationNotifications,
+  processNotifications
+} from "./notifications.js";
+
 const json = (data, status = 200) =>
   Response.json(data, {
     status,
@@ -11,7 +16,9 @@ const json = (data, status = 200) =>
 
 // Liberación automática de reservas vencidas
 async function expire(db) {
+
   await db.batch([
+
     db.prepare(`
       INSERT INTO activity_log (
         stand_id,
@@ -59,31 +66,58 @@ async function expire(db) {
         WHERE reservation_id = reservations.id
       )
     `)
+
   ]);
+
+}
+
+// Procesamiento seguro de notificaciones
+async function runNotifications(env) {
+
+  try {
+
+    await processNotifications(env);
+
+  } catch (error) {
+
+    console.error(
+      "Error procesando notificaciones:",
+      error.message
+    );
+
+  }
+
 }
 
 export default {
 
-  // Ejecución automática mediante Cron Trigger
-  async scheduled(event, env) {
+  // Ejecución automática cada 5 minutos
+  async scheduled(event, env, ctx) {
+
     await expire(env.DB);
+
+    await runNotifications(env);
+
   },
 
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
+
     const url = new URL(request.url);
 
     try {
 
-      // Página principal del sitio web
+      // Página principal
       if (url.pathname === "/") {
 
         if (
           request.method !== "GET" &&
           request.method !== "HEAD"
         ) {
+
           return json({
             error: "Método no permitido"
           }, 405);
+
         }
 
         const homeUrl = new URL(
@@ -94,6 +128,7 @@ export default {
         return await env.ASSETS.fetch(
           new Request(homeUrl, request)
         );
+
       }
 
       // Panel administrativo
@@ -106,9 +141,11 @@ export default {
           request.method !== "GET" &&
           request.method !== "HEAD"
         ) {
+
           return json({
             error: "Método no permitido"
           }, 405);
+
         }
 
         const adminUrl = new URL(
@@ -119,11 +156,18 @@ export default {
         return await env.ASSETS.fetch(
           new Request(adminUrl, request)
         );
+
       }
 
       // API administrativa
       if (url.pathname.startsWith("/api/admin/")) {
-        return await admin(request, env, expire);
+
+        return await admin(
+          request,
+          env,
+          expire
+        );
+
       }
 
       // Consulta pública de stands
@@ -147,36 +191,46 @@ export default {
           stands: results,
           total: results.length
         });
+
       }
 
-      // Registro de nuevas reservas
+      // Registro de nuevas reservaciones
       if (
         url.pathname === "/api/reservations" &&
         request.method === "POST"
       ) {
 
+        // Validación de origen
         if (
           request.headers.get("Origin") !== url.origin
         ) {
+
           return json({
             error: "Origen no autorizado"
           }, 403);
+
         }
 
         let b;
 
         try {
+
           b = await request.json();
+
         } catch {
+
           return json({
             error: "Formato de datos inválido"
           }, 400);
+
         }
 
         if (!b || typeof b !== "object") {
+
           return json({
             error: "Datos inválidos"
           }, 400);
+
         }
 
         const fields = [
@@ -202,23 +256,51 @@ export default {
           );
 
         if (invalidFields || invalidStands) {
+
           return json({
             error: "Datos inválidos"
           }, 400);
+
+        }
+
+        // Validar formato básico del correo
+        const email = b.email.trim();
+
+        if (
+          !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+        ) {
+
+          return json({
+            error: "Correo electrónico inválido"
+          }, 400);
+
         }
 
         const ids = [...new Set(b.stands)];
+
         const q = ids.map(() => "?").join(",");
+
         const folio = crypto.randomUUID();
 
         await expire(env.DB);
 
         const db = env.DB;
 
+        // Datos para las notificaciones
+        const reservationData = {
+          folio,
+          company: b.company.trim(),
+          name: b.name.trim(),
+          email,
+          phone: b.phone.trim(),
+          stands: ids
+        };
+
+        // Registrar reserva y notificaciones
+        // dentro de una misma transacción
         const result = await db.batch([
 
-          // Crear reserva únicamente si todos
-          // los stands solicitados están disponibles
+          // Crear reserva
           db.prepare(`
             INSERT INTO reservations (
               folio,
@@ -239,15 +321,15 @@ export default {
             ) = ?
           `).bind(
             folio,
-            b.name.trim(),
-            b.company.trim(),
-            b.email.trim(),
-            b.phone.trim(),
+            reservationData.name,
+            reservationData.company,
+            reservationData.email,
+            reservationData.phone,
             ...ids,
             ids.length
           ),
 
-          // Actualizar disponibilidad de stands
+          // Actualizar disponibilidad
           db.prepare(`
             UPDATE stands
             SET
@@ -259,7 +341,10 @@ export default {
                 WHERE folio = ?
               ),
               reserved_at = CURRENT_TIMESTAMP,
-              expires_at = datetime('now', '+72 hours'),
+              expires_at = datetime(
+                'now',
+                '+72 hours'
+              ),
               updated_at = CURRENT_TIMESTAMP
             WHERE stand_number IN (${q})
             AND status = 'available'
@@ -269,13 +354,13 @@ export default {
               WHERE folio = ?
             )
           `).bind(
-            b.company.trim(),
+            reservationData.company,
             folio,
             ...ids,
             folio
           ),
 
-          // Relacionar stands con la reserva
+          // Relacionar stands con reserva
           db.prepare(`
             INSERT INTO reservation_stands (
               reservation_id,
@@ -313,39 +398,61 @@ export default {
               FROM reservations
               WHERE folio = ?
             )
-          `).bind(folio)
+          `).bind(folio),
+
+          // Crear las cuatro notificaciones
+          ...reservationNotifications(
+            env,
+            db,
+            folio,
+            reservationData
+          )
 
         ]);
 
+        // Verificar que la reserva fue creada
         if (!result[0].meta.changes) {
+
           return json({
             error: "Uno o más stands ya no están disponibles. Revisa tu selección."
           }, 409);
+
         }
+
+        // Procesar correos sin retrasar
+        // la respuesta al usuario
+        ctx.waitUntil(
+          runNotifications(env)
+        );
 
         return json({
           folio
         }, 201);
+
       }
 
       // Rutas API inexistentes
       if (url.pathname.startsWith("/api/")) {
+
         return json({
           error: "Ruta no disponible"
         }, 404);
+
       }
 
       // Servir archivos estáticos
       return await env.ASSETS.fetch(request);
 
-    } catch (e) {
+    } catch (error) {
 
-      console.error(e);
+      console.error(error);
 
       return json({
         error: "No se pudo completar la operación"
       }, 500);
 
     }
+
   }
+
 };
