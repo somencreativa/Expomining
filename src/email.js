@@ -90,6 +90,7 @@ export async function sendEmail(env, {
   subject,
   html,
   text,
+  attachments,
   idempotencyKey
 }) {
 
@@ -123,6 +124,7 @@ export async function sendEmail(env, {
         subject,
         html,
         text,
+        ...(attachments?.length ? { attachments } : {}),
         ...(env.SALES_EMAIL
           ? { reply_to: env.SALES_EMAIL }
           : {})
