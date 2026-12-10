@@ -303,6 +303,13 @@ export async function finance(req, db, user, p, reply) {
           SELECT 1 FROM finance_accounts f JOIN crm_opportunities c ON c.id=f.opportunity_id JOIN reservations r ON r.id=c.reservation_id
           WHERE f.id=finance_payments.account_id AND r.status IN ('pending','partial','confirmed') AND ${owned}
         )`).bind(user.id,b.id),
+      db.prepare(`INSERT INTO finance_receipt_emails(payment_id,recipient)
+        SELECT p.id,r.email FROM finance_payments p
+        JOIN finance_accounts f ON f.id=p.account_id
+        JOIN crm_opportunities c ON c.id=f.opportunity_id
+        JOIN reservations r ON r.id=c.reservation_id
+        WHERE p.id=? AND p.status='confirmed' AND changes()=1
+        AND NOT EXISTS (SELECT 1 FROM finance_receipt_emails e WHERE e.payment_id=p.id)`).bind(b.id),
       ...syncStatements(db, "f.id=(SELECT account_id FROM finance_payments WHERE id=? AND status='confirmed')", [b.id], user)
     ]);
     return results[0].meta.changes ? reply({ok:true}) : reply({error:'Pago no pendiente o conflicto de asignación de stands'},409);
