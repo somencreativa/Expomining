@@ -1,3 +1,4 @@
+import { inbox } from "./inbox.js";
 import { crm } from "./crm.js";
 
 const enc = new TextEncoder();
@@ -263,6 +264,10 @@ export async function admin(req, env, expire) {
     return reply({
       error: 'Inicia sesión'
     }, 401);
+  }
+
+  if (p === '/inbox' || p === '/inbox/read') {
+    return await inbox(req, db, user, p, reply, expire);
   }
 
   if (p === '/crm' || p.startsWith('/crm/')) {
