@@ -39,6 +39,14 @@ async function expire(db) {
       FROM stands
       WHERE status = 'reserved'
       AND expires_at <= CURRENT_TIMESTAMP
+      AND NOT EXISTS (
+        SELECT 1
+        FROM crm_opportunities c
+        JOIN finance_accounts f ON f.opportunity_id = c.id
+        JOIN finance_payments p ON p.account_id = f.id
+        WHERE c.reservation_id = stands.reservation_id
+        AND (p.status = 'confirmed' OR p.confirmed_at IS NOT NULL)
+      )
     `),
 
     db.prepare(`
@@ -52,6 +60,14 @@ async function expire(db) {
         updated_at = CURRENT_TIMESTAMP
       WHERE status = 'reserved'
       AND expires_at <= CURRENT_TIMESTAMP
+      AND NOT EXISTS (
+        SELECT 1
+        FROM crm_opportunities c
+        JOIN finance_accounts f ON f.opportunity_id = c.id
+        JOIN finance_payments p ON p.account_id = f.id
+        WHERE c.reservation_id = stands.reservation_id
+        AND (p.status = 'confirmed' OR p.confirmed_at IS NOT NULL)
+      )
     `),
 
     db.prepare(`
@@ -61,6 +77,14 @@ async function expire(db) {
         updated_at = CURRENT_TIMESTAMP
       WHERE status = 'pending'
       AND expires_at <= CURRENT_TIMESTAMP
+      AND NOT EXISTS (
+        SELECT 1
+        FROM crm_opportunities c
+        JOIN finance_accounts f ON f.opportunity_id = c.id
+        JOIN finance_payments p ON p.account_id = f.id
+        WHERE c.reservation_id = reservations.id
+        AND (p.status = 'confirmed' OR p.confirmed_at IS NOT NULL)
+      )
       AND NOT EXISTS (
         SELECT 1
         FROM stands
