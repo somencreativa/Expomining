@@ -1,3 +1,24 @@
+// Sincronización únicamente cuando todos los stands originales siguen asignados.
+const owned = `EXISTS (SELECT 1 FROM reservation_stands rs WHERE rs.reservation_id=c.reservation_id)
+ AND NOT EXISTS (SELECT 1 FROM reservation_stands rs LEFT JOIN stands s ON s.id=rs.stand_id
+ WHERE rs.reservation_id=c.reservation_id AND (s.id IS NULL OR s.reservation_id IS NOT c.reservation_id OR s.status NOT IN ('reserved','occupied')))
+ AND NOT EXISTS (SELECT 1 FROM stands s WHERE s.reservation_id=c.reservation_id AND NOT EXISTS (SELECT 1 FROM reservation_stands rs WHERE rs.reservation_id=c.reservation_id AND rs.stand_id=s.id))`;
+function syncStatements(db, selector, args, user) {
+  const scope = `SELECT c.id AS cid,c.reservation_id AS rid,
+    CASE WHEN f.contracted_amount>0 AND COALESCE((SELECT SUM(amount) FROM finance_payments WHERE account_id=f.id AND status='confirmed'),0)>=f.contracted_amount THEN 1 ELSE 0 END AS full
+    FROM finance_accounts f JOIN crm_opportunities c ON c.id=f.opportunity_id JOIN reservations r ON r.id=c.reservation_id
+    WHERE (${selector}) AND ${owned} AND r.status IN ('pending','partial','confirmed')
+    AND EXISTS (SELECT 1 FROM finance_payments p WHERE p.account_id=f.id AND (p.status='confirmed' OR p.confirmed_at IS NOT NULL))`;
+  return [
+    db.prepare(`WITH x AS (${scope}) INSERT INTO activity_log(stand_id,reservation_id,action,previous_status,new_status,performed_by,reason)
+      SELECT s.id,s.reservation_id,'finance_sync',s.status,CASE WHEN x.full=1 THEN 'occupied' ELSE 'reserved' END,?,'Sincronización financiera' FROM stands s JOIN x ON x.rid=s.reservation_id WHERE s.status<>CASE WHEN x.full=1 THEN 'occupied' ELSE 'reserved' END OR s.expires_at IS NOT NULL`).bind(...args,user.email),
+    db.prepare(`WITH x AS (${scope}) UPDATE stands SET status=CASE WHEN (SELECT full FROM x WHERE rid=stands.reservation_id)=1 THEN 'occupied' ELSE 'reserved' END,expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE reservation_id IN (SELECT rid FROM x)`).bind(...args),
+    db.prepare(`WITH x AS (${scope}) UPDATE reservations SET status=CASE WHEN (SELECT full FROM x WHERE rid=reservations.id)=1 THEN 'confirmed' ELSE 'pending' END,updated_at=CURRENT_TIMESTAMP WHERE id IN (SELECT rid FROM x)`).bind(...args),
+    db.prepare(`WITH x AS (${scope}) INSERT INTO crm_activities(opportunity_id,user_id,activity_type,description,previous_stage,new_stage) SELECT c.id,?,'finance_sync','Sincronización financiera',c.stage,CASE WHEN x.full=1 THEN 'won' ELSE 'pending_payment' END FROM crm_opportunities c JOIN x ON x.cid=c.id WHERE c.stage<>CASE WHEN x.full=1 THEN 'won' ELSE 'pending_payment' END`).bind(...args,user.id),
+    db.prepare(`WITH x AS (${scope}) UPDATE crm_opportunities SET stage=CASE WHEN (SELECT full FROM x WHERE cid=crm_opportunities.id)=1 THEN 'won' ELSE 'pending_payment' END,updated_at=CURRENT_TIMESTAMP WHERE id IN (SELECT cid FROM x)`).bind(...args)
+  ];
+}
+
 
 const validId = n => Number.isSafeInteger(n) && n > 0;
 
@@ -172,7 +193,8 @@ export async function finance(req, db, user, p, reply) {
         due_date = excluded.due_date,
         notes = excluded.notes,
         updated_at = CURRENT_TIMESTAMP
-      WHERE excluded.contracted_amount >= COALESCE((
+      WHERE (excluded.contracted_amount = finance_accounts.contracted_amount OR NOT EXISTS (SELECT 1 FROM finance_payments WHERE account_id=finance_accounts.id AND (status='confirmed' OR confirmed_at IS NOT NULL)))
+      AND excluded.contracted_amount >= COALESCE((
         SELECT SUM(amount)
         FROM finance_payments
         WHERE account_id = finance_accounts.id
@@ -188,8 +210,15 @@ export async function finance(req, db, user, p, reply) {
     return result.meta.changes
       ? reply({ok: true})
       : reply({
-          error: 'El importe es inferior a los pagos registrados'
+          error: 'Importe incompatible con pagos registrados o previamente confirmados'
         }, 409);
+  }
+
+  // Conciliación explícita de cuentas anteriores (solo administrador).
+  if (p === '/finance/sync') {
+    if (!validId(b.account_id)) return reply({error:'Cuenta inválida'},400);
+    const results=await db.batch(syncStatements(db,'f.id=?',[b.account_id],user));
+    return results[4].meta.changes ? reply({ok:true}) : reply({error:'Cuenta sin pagos confirmados o conflicto de asignación'},409);
   }
 
   // REGISTRAR PAGO
@@ -254,18 +283,15 @@ export async function finance(req, db, user, p, reply) {
       return reply({error: 'Pago inválido'}, 400);
     }
 
-    const result = await db.prepare(`
-      UPDATE finance_payments
-      SET status = 'confirmed',
-          confirmed_by = ?,
-          confirmed_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-      AND status = 'pending'
-    `).bind(user.id, b.id).run();
-
-    return result.meta.changes
-      ? reply({ok: true})
-      : reply({error: 'El pago no está pendiente'}, 409);
+    const results = await db.batch([
+      db.prepare(`UPDATE finance_payments SET status='confirmed',confirmed_by=?,confirmed_at=CURRENT_TIMESTAMP
+        WHERE id=? AND status='pending' AND EXISTS (
+          SELECT 1 FROM finance_accounts f JOIN crm_opportunities c ON c.id=f.opportunity_id JOIN reservations r ON r.id=c.reservation_id
+          WHERE f.id=finance_payments.account_id AND r.status IN ('pending','partial','confirmed') AND ${owned}
+        )`).bind(user.id,b.id),
+      ...syncStatements(db, "f.id=(SELECT account_id FROM finance_payments WHERE id=? AND status='confirmed')", [b.id], user)
+    ]);
+    return results[0].meta.changes ? reply({ok:true}) : reply({error:'Pago no pendiente o conflicto de asignación de stands'},409);
   }
 
   // CANCELAR PAGO SIN ELIMINAR HISTORIAL
@@ -282,19 +308,11 @@ export async function finance(req, db, user, p, reply) {
       return reply({error: 'Indica el motivo de cancelación'}, 400);
     }
 
-    const result = await db.prepare(`
-      UPDATE finance_payments
-      SET status = 'cancelled',
-          cancelled_by = ?,
-          cancelled_at = CURRENT_TIMESTAMP,
-          cancellation_reason = ?
-      WHERE id = ?
-      AND status IN ('pending','confirmed')
-    `).bind(user.id, reason, b.id).run();
-
-    return result.meta.changes
-      ? reply({ok: true})
-      : reply({error: 'El pago no puede cancelarse'}, 409);
+    const results = await db.batch([
+      db.prepare(`UPDATE finance_payments SET status='cancelled',cancelled_by=?,cancelled_at=CURRENT_TIMESTAMP,cancellation_reason=? WHERE id=? AND status IN ('pending','confirmed')`).bind(user.id,reason,b.id),
+      ...syncStatements(db, "f.id=(SELECT account_id FROM finance_payments WHERE id=? AND status='cancelled' AND confirmed_at IS NOT NULL)", [b.id], user)
+    ]);
+    return results[0].meta.changes ? reply({ok:true}) : reply({error:'El pago no puede cancelarse'},409);
   }
 
   return reply({error: 'Ruta financiera no disponible'}, 404);
