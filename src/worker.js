@@ -1,3 +1,4 @@
+import { processReceiptEmails } from "./receipt-emails.js";
 import { commercialReminders } from "./commercial-reminders.js";
 
 import { admin } from "./admin.js";
@@ -122,6 +123,12 @@ export default {
     await expire(env.DB);
 
     await runNotifications(env);
+
+    try {
+      await processReceiptEmails(env);
+    } catch (error) {
+      console.error("Comprobantes por correo:", error.message);
+    }
 
     try { await commercialReminders(env); } catch (error) {
       console.error("Recordatorios comerciales:", error.message);
