@@ -1,5 +1,6 @@
 import { inbox } from "./inbox.js";
 import { crm } from "./crm.js";
+import { finance } from "./finance.js";
 
 const enc = new TextEncoder();
 
@@ -278,6 +279,9 @@ export async function admin(req, env, expire) {
   if (p === '/crm' || p.startsWith('/crm/')) {
     return await crm(req, db, user, p, reply);
   }
+  if (p === '/finance' || p.startsWith('/finance/')) {
+  return await finance(req, db, user, p, reply);
+}
 
   // ==========================================
   // CERRAR SESIÓN
