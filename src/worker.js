@@ -1,3 +1,4 @@
+import { commercialReminders } from "./commercial-reminders.js";
 
 import { admin } from "./admin.js";
 
@@ -97,6 +98,10 @@ export default {
     await expire(env.DB);
 
     await runNotifications(env);
+
+    try { await commercialReminders(env); } catch (error) {
+      console.error("Recordatorios comerciales:", error.message);
+    }
 
   },
 
