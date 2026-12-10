@@ -5,14 +5,26 @@ const esc=s=>Array.from(String(s??'—')).map(c=>{let n=c.codePointAt(0);return 
 export function receiptPdf(d){
  const lines=[]; const t=(x,y,size,s)=>lines.push(`BT /F1 ${size} Tf 1 0 0 1 ${x} ${y} Tm (${esc(s)}) Tj ET`);
  const wrap=(s,n)=>{let a=Array.from(String(s??'—'));let out=[];while(a.length)out.push(a.splice(0,n).join(''));return out.length?out:['—'];};
- lines.push('0.08 0.08 0.08 rg 0 690 612 102 re f','q 360 0 0 86.95 36 700 cm /Im Do Q','0.95 0.43 0 rg 0 685 612 5 re f','0.12 0.12 0.12 rg');
- t(36,650,22,'COMPROBANTE DE PAGO');t(36,626,12,'EXPO-2027-'+String(d.id).padStart(6,'0'));
- let y=595;const field=(label,value)=>{t(36,y,10,label);y-=17;for(const s of wrap(value,76)){t(36,y,12,s);y-=15;}y-=9;};
- field('Empresa',d.company_name);field('Stands de la solicitud',d.stands||'—');field('Fecha de pago',d.payment_date);field('Importe recibido',money(d.amount)+' MXN');field('Importe contratado',money(d.contracted_amount));field('Pagos confirmados acumulados',money(d.paid));field('Saldo pendiente',money(d.contracted_amount-d.paid));
- if(d.payment_method!==undefined){field('Método / referencia',({transfer:'Transferencia',cash:'Efectivo',card:'Tarjeta',other:'Otro'}[d.payment_method]||'—')+' / '+(d.payment_reference||'—'));field('Validado por',d.validator||'—');}
- // Paginate content if unusually long fields exceed the first page.
- const header=lines.slice(0,6); const content=lines.slice(6); const pages=[[]];let shift=0;for(const line of content){const m=line.match(/ 1 0 0 1 (\d+) (-?\d+) Tm/);if(!m){pages.at(-1).push(line);continue;}let yy=Number(m[2])+shift;if(yy<105){shift+=620;pages.push([]);yy=Number(m[2])+shift;}pages.at(-1).push(line.replace(m[0],` 1 0 0 1 ${m[1]} ${yy} Tm`));}
+ const clean=v=>String(v??'').trim()||'Sin información';
+ const date=v=>{const m=String(v??'').match(/^(\d{4})-(\d{2})-(\d{2})/);return m?m[3]+'/'+m[2]+'/'+m[1]:clean(v);};
+ const rect=(x,y,w,h,color)=>lines.push(color+' rg '+x+' '+y+' '+w+' '+h+' re f');
+ const ink='0.12 0.12 0.12', muted='0.35 0.35 0.35';
+ const color=c=>lines.push(c+' rg');
+ const header= ['0.08 0.08 0.08 rg 0 690 612 102 re f','q 360 0 0 86.95 126 700 cm /Im Do Q','0.95 0.43 0 rg 0 685 612 5 re f'];
+ const pages=[];const flush=()=>{pages.push(lines.splice(0));};
+ const heading=()=>{color(ink);t(36,650,22,'COMPROBANTE DE PAGO');t(36,626,12,'EXPO-2027-'+String(d.id).padStart(6,'0'));};
+ heading();rect(420,622,156,25,'0.88 0.95 0.90');color('0.10 0.40 0.23');t(432,631,10,'PAGO CONFIRMADO');
+ rect(36,530,540,76,'0.96 0.96 0.96');color(muted);t(50,584,11,'IMPORTE RECIBIDO');color(ink);t(50,549,25,money(d.amount)+' MXN');
+ let y=505;
+ const fieldLines=(v,n)=>wrap(clean(v),n);
+ const pair=(l,v,l2,v2)=>{let left=fieldLines(v,35),right=fieldLines(v2,35);while(left.length||right.length){if(y<120){flush();heading();y=590;}color(muted);t(36,y,10,l);if(l2)t(316,y,10,l2);y-=18;color(ink);const count=Math.min(Math.max(left.length,right.length),Math.floor((y-110)/15)+1);for(let i=0;i<count;i++){if(left.length)t(36,y,12,left.shift());if(right.length)t(316,y,12,right.shift());y-=15;}y-=18;}};
+ pair('Empresa',d.company_name,'Stands de la solicitud',d.stands);
+ pair('Fecha de pago',date(d.payment_date),'Método de pago',({transfer:'Transferencia',cash:'Efectivo',card:'Tarjeta',other:'Otro'}[d.payment_method]||d.payment_method));
+ pair('Referencia',d.payment_reference&&d.payment_reference!=='?'?d.payment_reference:'Sin referencia','Validado por',d.validator);
+ if(y<260){flush();heading();y=590;}
+ rect(36,y-115,540,120,'0.96 0.96 0.96');color(muted);t(50,y-15,10,'IMPORTE CONTRATADO');t(316,y-15,10,'PAGOS CONFIRMADOS ACUMULADOS');color(ink);t(50,y-35,16,money(d.contracted_amount));t(316,y-35,16,money(d.paid));color(muted);t(50,y-65,10,'SALDO PENDIENTE');color(ink);t(50,y-88,20,money(d.contracted_amount-d.paid));if(d.contracted_amount===d.paid){color('0.10 0.40 0.23');t(316,y-88,12,'CUENTA LIQUIDADA');}
+ flush();
  const chunks=[];let pos=0;const offsets=[0];const add=x=>{const a=typeof x==='string'?enc.encode(x):x;chunks.push(a);pos+=a.length;};const obj=(i,body)=>{offsets[i]=pos;add(`${i} 0 obj\n`);add(body);add('\nendobj\n');};const stream=(i,dict,bytes)=>{offsets[i]=pos;add(`${i} 0 obj\n<< ${dict} /Length ${bytes.length} >>\nstream\n`);add(bytes);add('\nendstream\nendobj\n');};
  add('%PDF-1.4\n');obj(1,'<< /Type /Catalog /Pages 2 0 R >>');obj(2,`<< /Type /Pages /Count ${pages.length} /Kids [${pages.map((_,i)=>`${5+i*2} 0 R`).join(' ')}] >>`);obj(3,'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');stream(4,'/Type /XObject /Subtype /Image /Width 1122 /Height 271 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode',logo);
- pages.forEach((p,i)=>{const id=5+i*2;obj(id,`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> /XObject << /Im 4 0 R >> >> /Contents ${id+1} 0 R >>`);const footer=`BT /F1 9 Tf 1 0 0 1 36 70 Tm (${esc('Saldos al momento de consulta: '+new Date().toISOString().slice(0,10)+' UTC')}) Tj ET\nBT /F1 9 Tf 1 0 0 1 36 54 Tm (${esc('Documento administrativo. No sustituye un CFDI. Página '+(i+1)+'/'+pages.length)}) Tj ET`;stream(id+1,'',enc.encode([...header,...p,footer].join('\n')));});const start=pos;add(`xref\n0 ${offsets.length}\n0000000000 65535 f \n`);for(let i=1;i<offsets.length;i++)add(String(offsets[i]).padStart(10,'0')+' 00000 n \n');add(`trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${start}\n%%EOF\n`);const out=new Uint8Array(pos);let at=0;for(const c of chunks){out.set(c,at);at+=c.length;}return out;
+ pages.forEach((p,i)=>{const id=5+i*2;obj(id,`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> /XObject << /Im 4 0 R >> >> /Contents ${id+1} 0 R >>`);const footer=`0.35 0.35 0.35 rg\nBT /F1 9 Tf 1 0 0 1 36 70 Tm (${esc('Saldos al momento de consulta: '+new Date().toISOString().slice(0,10)+' UTC')}) Tj ET\nBT /F1 9 Tf 1 0 0 1 36 54 Tm (${esc('Documento administrativo. No sustituye un CFDI. Página '+(i+1)+'/'+pages.length)}) Tj ET\nBT /F1 8 Tf 1 0 0 1 36 35 Tm (${esc('Sistema desarrollado por SOMEN Agencia Creativa')}) Tj ET`;stream(id+1,'',enc.encode([...header,...p,footer].join('\n')));});const start=pos;add(`xref\n0 ${offsets.length}\n0000000000 65535 f \n`);for(let i=1;i<offsets.length;i++)add(String(offsets[i]).padStart(10,'0')+' 00000 n \n');add(`trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${start}\n%%EOF\n`);const out=new Uint8Array(pos);let at=0;for(const c of chunks){out.set(c,at);at+=c.length;}return out;
 }
