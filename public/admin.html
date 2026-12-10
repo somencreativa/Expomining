@@ -525,14 +525,14 @@ row([1,2,3],347,29);row([4,5,6],484,29);row([7,8,9,10,11,12,13],622,29);[85,84].
   const details=el('article',null,c);details.className='map-details';details.setAttribute('aria-live','polite');el('p','Selecciona un stand para consultar sus datos y editarlo.',details);
   const byNumber=new Map(data.stands.map(s=>[String(s.stand_number),s]));
   function shape(tag,attrs,text,parent=svg){const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);if(text!=null)n.textContent=text;parent.append(n);return n;}
-  function show(s){details.replaceChildren();el('h3','Stand '+s.stand_number,details);el('p','Estado: '+(labels[s.status]||s.status),details);el('p','Empresa: '+(s.company_name||'—'),details);const r=data.reservations.find(r=>String(r.id)===String(s.reservation_id));if(r){el('p','Contacto: '+r.full_name,details);el('p','Correo: '+r.email,details);el('p','Teléfono: '+r.phone,details);el('p','Folio: '+r.folio,details);}if(s.expires_at)el('p','Vencimiento (UTC): '+s.expires_at,details);button(details,'Editar stand',async()=>openStandEditor(s));}
+  function show(s){details.replaceChildren();el('h3','Stand '+s.stand_number,details);el('p','Estado: '+(labels[s.status]||s.status),details);el('p','Empresa: '+(s.company_name||'—'),details);const r=data.reservations.find(r=>String(r.id)===String(s.reservation_id));if(r){el('p','Contacto: '+r.full_name,details);el('p','Correo: '+r.email,details);el('p','Teléfono: '+r.phone,details);el('p','Folio: '+r.folio,details);}if(s.expires_at)el('p','Vencimiento (UTC): '+s.expires_at,details);if(data.user.role==='admin')button(details,'Editar stand',async()=>openStandEditor(s));}
   shape('rect',{x:5,y:0,width:980,height:458,rx:10,fill:'#222222',stroke:'#d4b36c'});
   shape('rect',{x:898,y:79,width:72,height:298,rx:6,fill:'#333333',stroke:'#d4b36c'});
   shape('text',{x:934,y:228,transform:'rotate(-90 934 228)'},'COMEDOR Y NETWORKING');
   for(let r=0;r<12;r++)for(let c=0;c<16;c++)shape('rect',{x:39+c*14+(c>=8?7:0),y:94+r*14+(r>=6?4:0),width:7,height:7,rx:1,fill:'#8c7a43'});
   shape('text',{x:150,y:80},'ÁREA DE CONFERENCIAS');shape('text',{x:490,y:483},'ENTRADA PRINCIPAL');
   const nodes=[];
-  for(const p of positions){const s=byNumber.get(p.id);const status=s?.status||'unknown';const title='Stand '+p.id+' · '+(labels[status]||'Sin información')+(s?.company_name?' · '+s.company_name:'');const g=shape('g',{});const rect=shape('rect',{x:p.x,y:p.y,width:p.w,height:p.h,rx:4,fill:({available:'#245e4e',reserved:'#a06a25',occupied:'#111111'})[status]||'#555555',class:'map-stand',...(s?{tabindex:0,role:'button','aria-label':title}:{})},null,g);shape('title',{},title,rect);shape('text',{x:p.x+p.w/2,y:p.y+p.h/2+4},p.id,g);if(s){rect.onclick=()=>{show(s);openStandEditor(s);};rect.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();rect.onclick();}};rect.onfocus=()=>show(s);}nodes.push({g,s,p});}
+  for(const p of positions){const s=byNumber.get(p.id);const status=s?.status||'unknown';const title='Stand '+p.id+' · '+(labels[status]||'Sin información')+(s?.company_name?' · '+s.company_name:'');const g=shape('g',{});const rect=shape('rect',{x:p.x,y:p.y,width:p.w,height:p.h,rx:4,fill:({available:'#245e4e',reserved:'#a06a25',occupied:'#111111'})[status]||'#555555',class:'map-stand',...(s?{tabindex:0,role:'button','aria-label':title}:{})},null,g);shape('title',{},title,rect);shape('text',{x:p.x+p.w/2,y:p.y+p.h/2+4},p.id,g);if(s){rect.onclick=()=>{show(s);if(data.user.role==='admin')openStandEditor(s);};rect.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();rect.onclick();}};rect.onfocus=()=>show(s);}nodes.push({g,s,p});}
   function apply(){mapSearch=search.value;mapStatus=filter.value;const q=mapSearch.trim().toLowerCase();for(const {g,s,p} of nodes){const match=(!q||(p.id+' '+(s?.company_name||'')).toLowerCase().includes(q))&&(mapStatus==='all'||s?.status===mapStatus);g.style.opacity=match?'1':'.18';}}
   search.oninput=apply;filter.onchange=apply;apply();
 }
@@ -556,11 +556,13 @@ async function renderCRM(c){
  const field=(label,tag)=>{const l=el('label',label,a);const x=el(tag,null,l);x.style.display='block';return x;};
  const stage=field('Etapa comercial','select');for(const [k,v] of Object.entries(crmStages))option(stage,k,v);stage.value=o.stage;
  const owner=field('Responsable','select');option(owner,'','Sin asignar');for(const u of d.users)option(owner,String(u.id),u.email);if(o.assigned_user_id&&!d.users.some(u=>u.id===o.assigned_user_id))option(owner,String(o.assigned_user_id),'Usuario inactivo');owner.value=o.assigned_user_id||'';
+ owner.disabled=data.user.role!=='admin';
  const value=field('Valor estimado (MXN)','input');value.type='number';value.min='0';value.step='0.01';value.value=o.estimated_value;
  const date=field('Próximo contacto','input');date.type='date';date.value=(o.next_contact_at||'').slice(0,10);
  const reason=field('Motivo de pérdida (si aplica)','input');reason.value=o.lost_reason||'';reason.maxLength=1000;
  const note=field('Nueva nota de seguimiento','textarea');note.maxLength=4000;
- button(a,'Guardar oportunidad',async()=>{await api('crm/update',{id:o.id,stage:stage.value,assigned_user_id:owner.value?Number(owner.value):null,estimated_value:Number(value.value),next_contact_at:date.value||null,lost_reason:reason.value,note:note.value});await load();msg('Oportunidad guardada');});
+ if(data.user.role==='sales'){for(const x of stage.options)if(x.value==='won')x.disabled=true;}
+ if(data.user.role==='director'||(data.user.role==='sales'&&o.stage==='won')){for(const x of [stage,owner,value,date,reason,note])x.disabled=true;}else button(a,'Guardar oportunidad',async()=>{await api('crm/update',{id:o.id,stage:stage.value,assigned_user_id:owner.value?Number(owner.value):null,estimated_value:Number(value.value),next_contact_at:date.value||null,lost_reason:reason.value,note:note.value});await load();msg('Oportunidad guardada');});
  const history=el('details',null,a);el('summary','Historial comercial',history);for(const h of d.activities.filter(h=>h.opportunity_id===o.id)){el('p',`${h.created_at} UTC · ${h.author||'Usuario'} · ${crmStages[h.previous_stage]||'—'} → ${crmStages[h.new_stage]||'—'} · ${h.description}`,history);}
  }}search.oninput=draw;filter.onchange=draw;draw();
 }
@@ -634,12 +636,12 @@ function render(){
     'Stands',
     'Plano interactivo',
     'CRM comercial',
-    'Historial',
-    'Reportes',
+    ...(data.user.role!=='sales'?['Historial','Reportes']:[]),
     'Notificaciones',
     ...(data.user.role==='admin'?['Usuarios']:[])
   ];
 
+  if(!tabs.includes(tab))tab='Dashboard';
   for(const t of tabs){
 
     const navButton=button(nav,t,async()=>{
@@ -728,7 +730,8 @@ function render(){
       notes.value=r.sales_notes||'';
       notes.placeholder='Notas de seguimiento comercial';
 
-      button(a,'Guardar seguimiento',async()=>{
+      notes.disabled=data.user.role==='director';
+      if(data.user.role!=='director')button(a,'Guardar seguimiento',async()=>{
 
         await api('notes',{
           id:r.id,
@@ -802,7 +805,7 @@ function render(){
 
         const td=el('td',null,tr);
 
-        button(td,'Editar',async()=>{
+        if(data.user.role==='admin')button(td,'Editar',async()=>{
           openStandEditor(s);
         });
       }
@@ -871,7 +874,7 @@ function render(){
           c
         );
 
-        if(u.role==='sales'){
+        if(u.role!=='admin'){
 
           button(
             a,
@@ -894,7 +897,7 @@ function render(){
       const email=el('input',null,f);
 
       email.type='email';
-      email.placeholder='Correo del vendedor';
+      email.placeholder='Correo del usuario';
       email.required=true;
 
       const pass=el('input',null,f);
@@ -904,7 +907,8 @@ function render(){
       pass.minLength=12;
       pass.required=true;
 
-      el('button','Crear vendedor',f);
+      const profile=el('select',null,f);for(const [v,t] of [['sales','Vendedor'],['director','Director']]){const o=el('option',t,profile);o.value=v;}
+      el('button','Crear usuario',f);
 
       f.onsubmit=e=>{
 
@@ -914,7 +918,7 @@ function render(){
 
           await api('users',{
             email:email.value,
-            password:pass.value
+            password:pass.value,role:profile.value
           });
 
           render();
