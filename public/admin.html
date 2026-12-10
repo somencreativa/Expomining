@@ -625,6 +625,44 @@ async function renderInbox(c){
  if(x.target)button(a,'Abrir '+x.target,async()=>{tab=x.target;render();});}
 }
 
+let financeSearch='',financeFilter='all';
+async function renderFinance(c){
+ const root=el('div',null,c), d=await api('finance');
+ if(!root.isConnected||tab!=='Finanzas')return;
+ const admin=data.user.role==='admin', accounts=d.accounts;
+ const money=n=>new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(Number(n)/100);
+ const cents=s=>{if(!/^\d+(\.\d{1,2})?$/.test(s))throw Error('Indica un importe válido con hasta dos decimales');const [a,b='']=s.split('.');const n=Number(a)*100+Number(b.padEnd(2,'0'));if(!Number.isSafeInteger(n)||n>100000000000000)throw Error('Importe fuera de rango');return n;};
+ const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Mazatlan',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).filter(p=>['year','month','day'].includes(p.type)).reduce((o,p)=>(o[p.type]=p.value,o),{});
+ const day=today(), dateNow=`${day.year}-${day.month}-${day.day}`;
+ const sum=k=>accounts.reduce((n,a)=>n+(a.account_id?Number(a[k]||0):0),0);
+ const cards=el('div',null,root);cards.className='dash-grid';
+ for(const [label,value] of [['Importe contratado',sum('contracted_amount')],['Pagos confirmados',sum('paid_amount')],['Pendiente de validar',sum('pending_validation')],['Saldo pendiente',sum('balance')]]){const a=el('article',label,cards);el('strong',money(value),a);}
+ el('p',admin?'Registra y valida pagos. Los pagos pendientes no reducen el saldo hasta su confirmación.':'Consulta financiera de solo lectura'+(data.user.role==='sales'?' de tus prospectos asignados.':'.'),root);
+ const toolbar=el('div',null,root);toolbar.className='map-toolbar';const search=el('input',null,toolbar);search.placeholder='Buscar empresa o folio';search.value=financeSearch;const filter=el('select',null,toolbar);
+ const opt=(s,v,t)=>{const o=el('option',t,s);o.value=v;};
+ for(const [v,t] of [['all','Todas las cuentas'],['none','Sin cuenta'],['open','Saldo pendiente'],['pending','Por validar'],['paid','Liquidadas']])opt(filter,v,t);filter.value=financeFilter;
+ const list=el('div',null,root);
+ const field=(parent,label,tag='input',type='text')=>{const l=el('label',label,parent),x=el(tag,null,l);if(tag==='input')x.type=type;return x;};
+ const submit=(form,label,fn)=>{const b=el('button',label,form);b.type='submit';form.onsubmit=e=>{e.preventDefault();if(b.disabled)return;b.disabled=true;run(async()=>{try{await fn();}finally{b.disabled=false;}});};};
+ const refresh=()=>{if(tab==='Finanzas')render();};
+ function draw(){financeSearch=search.value;financeFilter=filter.value;list.replaceChildren();let count=0;
+ for(const a of accounts){if(![a.company_name,a.folio].join(' ').toLowerCase().includes(financeSearch.trim().toLowerCase()))continue;
+ if(!({all:true,none:!a.account_id,open:!!a.account_id&&a.balance>0,pending:a.pending_validation>0,paid:!!a.account_id&&a.balance===0}[financeFilter]))continue;count++;
+ const card=el('article',null,list);el('h3',a.company_name,card);el('p','Folio: '+a.folio+' · '+(crmStages[a.stage]||a.stage),card);
+ el('p',!a.account_id?'Sin cuenta financiera':a.balance===0?'Liquidada':a.due_date&&a.due_date<dateNow?'Saldo vencido':'Saldo pendiente',card);
+ if(a.account_id){for(const [label,k] of [['Contratado','contracted_amount'],['Confirmado','paid_amount'],['Por validar','pending_validation'],['Saldo','balance']])el('p',label+': '+money(a[k]),card);el('p','Vencimiento: '+(a.due_date||'Sin fecha'),card);if(admin||data.user.role==='director')el('p',a.notes||'',card);}
+ if(admin){const details=el('details',null,card);el('summary',a.account_id?'Editar cuenta':'Crear cuenta financiera',details);const f=el('form',null,details);const amount=field(f,'Importe contratado (MXN)','input','number');amount.min='0';amount.step='.01';amount.required=true;amount.value=a.account_id?(a.contracted_amount/100).toFixed(2):'';const due=field(f,'Fecha límite','input','date');due.value=a.due_date||'';const notes=field(f,'Notas','textarea');notes.maxLength=4000;notes.value=a.notes||'';submit(f,'Guardar cuenta',async()=>{await api('finance/account',{opportunity_id:a.opportunity_id,contracted_amount:cents(amount.value),due_date:due.value||null,notes:notes.value});refresh();msg('Cuenta guardada');});}
+ if(!a.account_id)continue;
+ const available=a.balance-a.pending_validation;
+ if(admin&&available>0){const details=el('details',null,card);el('summary','Registrar pago',details);const f=el('form',null,details);el('p','Disponible para registrar: '+money(available),f);const amount=field(f,'Importe (MXN)','input','number');amount.min='.01';amount.max=(available/100).toFixed(2);amount.step='.01';amount.required=true;const date=field(f,'Fecha de pago','input','date');date.required=true;date.value=dateNow;const method=field(f,'Método','select');for(const [v,t] of Object.entries({transfer:'Transferencia',cash:'Efectivo',card:'Tarjeta',other:'Otro'}))opt(method,v,t);const ref=field(f,'Referencia');ref.maxLength=250;const notes=field(f,'Notas','textarea');notes.maxLength=2000;submit(f,'Registrar pendiente de validación',async()=>{await api('finance/payment',{account_id:a.account_id,amount:cents(amount.value),payment_date:date.value,payment_method:method.value,payment_reference:ref.value,notes:notes.value});refresh();msg('Pago registrado, pendiente de validación');});}
+ const hist=el('details',null,card);el('summary','Historial de pagos',hist);const body=el('div',null,hist);hist.ontoggle=()=>{if(!hist.open)return;run(async()=>{body.replaceChildren();el('p','Cargando…',body);const p=await api('finance/payments?account_id='+encodeURIComponent(a.account_id));if(!body.isConnected)return;body.replaceChildren();if(!p.payments.length)el('p','Sin pagos registrados.',body);for(const x of p.payments){const item=el('article',null,body);el('strong',money(x.amount)+' · '+({pending:'Pendiente de validación',confirmed:'Confirmado',cancelled:'Cancelado'}[x.status]||x.status),item);el('p','Fecha: '+x.payment_date,item);if(data.user.role!=='sales'){el('p','Método: '+({transfer:'Transferencia',cash:'Efectivo',card:'Tarjeta',other:'Otro'}[x.payment_method]||x.payment_method)+' · Referencia: '+(x.payment_reference||'—'),item);if(x.notes)el('p',x.notes,item);if(x.cancellation_reason)el('p','Motivo: '+x.cancellation_reason,item);}
+ if(admin&&x.status==='pending'){const b=button(item,'Confirmar pago',async()=>{if(!confirm('¿Confirmar este pago por '+money(x.amount)+'?'))return;b.disabled=true;try{await api('finance/confirm',{id:x.id});refresh();msg('Pago confirmado');}finally{b.disabled=false;}});}
+ if(admin&&['pending','confirmed'].includes(x.status)){const f=el('form',null,item);const reason=field(f,'Motivo de cancelación');reason.required=true;reason.maxLength=1000;submit(f,'Cancelar pago',async()=>{if(!reason.value.trim())throw Error('Indica el motivo');if(!confirm('¿Cancelar este pago?'))return;await api('finance/cancel',{id:x.id,reason:reason.value.trim()});refresh();msg('Pago cancelado; historial conservado');});}
+ }});};
+ }if(!count)el('p','No hay cuentas que coincidan con el filtro.',list);}
+ search.oninput=draw;filter.onchange=draw;draw();
+}
+
 function render(){
 
   const nav=$('nav');
@@ -636,6 +674,7 @@ function render(){
     'Stands',
     'Plano interactivo',
     'CRM comercial',
+    'Finanzas',
     ...(data.user.role!=='sales'?['Historial','Reportes']:[]),
     'Notificaciones',
     ...(data.user.role==='admin'?['Usuarios']:[])
@@ -689,6 +728,8 @@ function render(){
   el('h2',tab,c);
 
   if(tab==='Notificaciones'){run(()=>renderInbox(c));return;}
+
+  if(tab==='Finanzas'){ run(()=>renderFinance(c)); return; }
 
   if(tab==='Reportes'){ renderReports(c); return; }
 
