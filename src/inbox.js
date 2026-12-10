@@ -9,10 +9,11 @@ export async function inbox(req,db,user,p,reply,expire){
  await expire(db);
  const day=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Mazatlan',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
  const today=['year','month','day'].map(k=>day.find(x=>x.type===k).value).join('-');
+ const sales=user.role==='sales', uid=Number(user.id);
  const [r,c,n,reads]=await db.batch([
- db.prepare(`SELECT id,company_name,status,created_at,expires_at,updated_at,EXISTS(SELECT 1 FROM stands s WHERE s.reservation_id=r.id AND s.status='reserved') AS held FROM reservations r ORDER BY id DESC LIMIT 500`),
- db.prepare(`SELECT c.id,c.next_contact_at,r.company_name FROM crm_opportunities c JOIN reservations r ON r.id=c.reservation_id WHERE c.stage NOT IN ('won','lost') AND c.next_contact_at<=? ORDER BY c.next_contact_at LIMIT 500`).bind(today),
- db.prepare(`SELECT id,reservation_id,created_at,status FROM notifications WHERE status='failed' ORDER BY id DESC LIMIT 500`),
+ db.prepare(`SELECT id,company_name,status,created_at,expires_at,updated_at,EXISTS(SELECT 1 FROM stands s WHERE s.reservation_id=r.id AND s.status='reserved') AS held FROM reservations r ${sales?`WHERE EXISTS(SELECT 1 FROM crm_opportunities c WHERE c.reservation_id=r.id AND c.assigned_user_id=${uid})`:``} ORDER BY id DESC LIMIT 500`),
+ db.prepare(`SELECT c.id,c.next_contact_at,r.company_name FROM crm_opportunities c JOIN reservations r ON r.id=c.reservation_id WHERE ${sales?`c.assigned_user_id=${uid} AND `:``}c.stage NOT IN ('won','lost') AND c.next_contact_at<=? ORDER BY c.next_contact_at LIMIT 500`).bind(today),
+ db.prepare(`SELECT id,reservation_id,created_at,status FROM notifications WHERE status='failed' ${sales?'AND 0':''} ORDER BY id DESC LIMIT 500`),
  db.prepare('SELECT event_key FROM admin_notification_reads WHERE user_id=?').bind(user.id)]);
  const seen=new Set(reads.results.map(x=>x.event_key)),events=[];
  const add=(key,title,detail,date,target)=>events.push({key,title,detail,date,target,read:seen.has(key)});

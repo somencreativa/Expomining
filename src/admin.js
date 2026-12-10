@@ -177,7 +177,7 @@ export async function admin(req, env, expire) {
       `).bind(
         email,
         passwordHash,
-        salt
+        salt,accessRole
       ).run();
 
       user = await db.prepare(`
@@ -229,7 +229,7 @@ export async function admin(req, env, expire) {
 
     return reply({
       email: user.email,
-      role: user.role
+      role: user.access_role || user.role
     }, 200, {
       'Set-Cookie': cookie(t, 28800)
     });
@@ -251,7 +251,7 @@ export async function admin(req, env, expire) {
     SELECT
       u.id,
       u.email,
-      u.role
+      COALESCE(u.access_role,u.role) AS role
     FROM admin_sessions s
     JOIN admin_users u
       ON u.id = s.user_id
@@ -265,6 +265,11 @@ export async function admin(req, env, expire) {
       error: 'Inicia sesión'
     }, 401);
   }
+
+  if (!['admin','director','sales'].includes(user.role)) return reply({error:'Perfil inválido'},403);
+  if (user.role !== 'admin' && ['/users','/disable'].includes(p)) return reply({error:'Sin permiso'},403);
+  if (user.role !== 'admin' && p === '/stand') return reply({error:'Sin permiso'},403);
+  if (user.role === 'director' && (p === '/notes' || p === '/crm/update')) return reply({error:'Perfil de consulta'},403);
 
   if (p === '/inbox' || p === '/inbox/read') {
     return await inbox(req, db, user, p, reply, expire);
@@ -301,9 +306,9 @@ export async function admin(req, env, expire) {
     const [s, r, l] = await db.batch([
 
       db.prepare(`
-        SELECT *
-        FROM stands
-        ORDER BY id
+        SELECT ${user.role==='sales' ? `s.id,s.stand_number,s.status,CASE WHEN c.assigned_user_id=${Number(user.id)} THEN s.company_name END AS company_name,CASE WHEN c.assigned_user_id=${Number(user.id)} THEN s.reservation_id END AS reservation_id,CASE WHEN c.assigned_user_id=${Number(user.id)} THEN s.expires_at END AS expires_at` : 's.*'}
+        FROM stands s LEFT JOIN crm_opportunities c ON c.reservation_id=s.reservation_id
+        ORDER BY s.id
       `),
 
       db.prepare(`
@@ -316,12 +321,14 @@ export async function admin(req, env, expire) {
             WHERE rs.reservation_id = r.id
           ) AS stands
         FROM reservations r
+        ${user.role==='sales' ? 'WHERE EXISTS (SELECT 1 FROM crm_opportunities c WHERE c.reservation_id=r.id AND c.assigned_user_id='+Number(user.id)+')' : ''}
         ORDER BY r.id DESC
       `),
 
       db.prepare(`
         SELECT *
         FROM activity_log
+        ${user.role==='sales' ? 'WHERE 0' : ''}
         ORDER BY id DESC
         LIMIT 500
       `)
@@ -519,17 +526,18 @@ export async function admin(req, env, expire) {
 
     const b = await req.json();
 
+    if(user.role==='sales' && !await db.prepare('SELECT id FROM crm_opportunities WHERE reservation_id=? AND assigned_user_id=?').bind(Number(b.id),user.id).first()) return reply({error:'Sin permiso'},403);
     await db.prepare(`
       UPDATE reservations
       SET
         sales_notes = ?,
         assigned_to = ?,
         updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
+      WHERE id = ? AND (? <> 'sales' OR EXISTS(SELECT 1 FROM crm_opportunities c WHERE c.reservation_id=reservations.id AND c.assigned_user_id=?))
     `).bind(
       String(b.notes || '').slice(0, 4000),
       user.email,
-      Number(b.id)
+      Number(b.id),user.role,user.id
     ).run();
 
     return reply({
@@ -550,7 +558,7 @@ export async function admin(req, env, expire) {
         SELECT
           id,
           email,
-          role,
+          COALESCE(access_role,role) AS role,
           active
         FROM admin_users
       `).all();
@@ -582,6 +590,8 @@ export async function admin(req, env, expire) {
         }, 400);
       }
 
+      const accessRole=b.role || 'sales';
+      if(!['sales','director'].includes(accessRole)) return reply({error:'Perfil inválido'},400);
       const existing = await db.prepare(`
         SELECT id
         FROM admin_users
@@ -601,13 +611,13 @@ export async function admin(req, env, expire) {
           email,
           password_hash,
           salt,
-          role
+          role,access_role
         )
-        VALUES (?, ?, ?, 'sales')
+        VALUES (?, ?, ?, 'sales',?)
       `).bind(
         email,
         await hash(pass, salt),
-        salt
+        salt,accessRole
       ).run();
 
       return reply({
