@@ -136,7 +136,15 @@ export async function finance(req, db, user, p, reply) {
       ORDER BY p.id DESC
     `).bind(id, user.role, user.id).all();
 
-    return reply({payments: payments.results});
+    const emails = await db.prepare(`
+      SELECT e.id,e.payment_id,e.status,e.attempts,e.sent_at,e.created_at
+      ${user.role === 'sales' ? '' : ',e.recipient,e.last_error'}
+      FROM finance_receipt_emails e JOIN finance_payments p ON p.id=e.payment_id
+      JOIN finance_accounts f ON f.id=p.account_id JOIN crm_opportunities c ON c.id=f.opportunity_id
+      WHERE p.account_id=? AND (?<>'sales' OR c.assigned_user_id=?)
+      ORDER BY e.id DESC
+    `).bind(id,user.role,user.id).all();
+    return reply({payments: payments.results.map(p=>({...p,receipt_emails:emails.results.filter(e=>e.payment_id===p.id)}))});
   }
 
   if (p === '/finance/receipt' && m === 'GET') {
@@ -172,6 +180,21 @@ export async function finance(req, db, user, p, reply) {
 
   if (!b || typeof b !== 'object') {
     return reply({error: 'Datos inválidos'}, 400);
+  }
+
+  if (p === '/finance/receipt/resend') {
+    if (!validId(b.id)) return reply({error:'Pago inválido'},400);
+    const result=await db.prepare(`
+      INSERT INTO finance_receipt_emails(payment_id,recipient)
+      SELECT p.id,r.email FROM finance_payments p
+      JOIN finance_accounts f ON f.id=p.account_id
+      JOIN crm_opportunities c ON c.id=f.opportunity_id
+      JOIN reservations r ON r.id=c.reservation_id
+      WHERE p.id=? AND p.status='confirmed' AND trim(r.email)<>''
+      AND NOT EXISTS (SELECT 1 FROM finance_receipt_emails e WHERE e.payment_id=p.id AND e.status IN ('pending','processing'))
+      ON CONFLICT DO NOTHING
+    `).bind(b.id).run();
+    return result.meta.changes ? reply({ok:true},201) : reply({error:'Pago no confirmado, correo inexistente o envío ya en cola'},409);
   }
 
   // CREAR O ACTUALIZAR CUENTA FINANCIERA
