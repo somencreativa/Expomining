@@ -1,0 +1,301 @@
+
+const validId = n => Number.isSafeInteger(n) && n > 0;
+
+const validAmount = n =>
+  Number.isSafeInteger(n) && n >= 0 && n <= 100000000000000;
+
+const validDate = s =>
+  typeof s === 'string' &&
+  /^\d{4}-\d{2}-\d{2}$/.test(s) &&
+  Number.isFinite(Date.parse(s)) &&
+  new Date(s).toISOString().slice(0, 10) === s;
+
+export async function finance(req, db, user, p, reply) {
+
+  const m = req.method;
+
+  if (!['admin', 'director', 'sales'].includes(user.role)) {
+    return reply({error: 'Sin permiso'}, 403);
+  }
+
+  // CONSULTAR FINANZAS
+
+  if (p === '/finance' && m === 'GET') {
+
+    const scope = user.role === 'sales'
+      ? 'WHERE c.assigned_user_id = ?'
+      : '';
+
+    const args = user.role === 'sales' ? [user.id] : [];
+
+    const accounts = await db.prepare(`
+      SELECT
+        c.id AS opportunity_id,
+        c.stage,
+        c.assigned_user_id,
+        r.company_name,
+        r.folio,
+        f.id AS account_id,
+        f.contracted_amount,
+        f.due_date,
+        f.notes,
+        COALESCE((
+          SELECT SUM(amount)
+          FROM finance_payments
+          WHERE account_id = f.id
+          AND status = 'confirmed'
+        ), 0) AS paid_amount,
+        COALESCE((
+          SELECT SUM(amount)
+          FROM finance_payments
+          WHERE account_id = f.id
+          AND status = 'pending'
+        ), 0) AS pending_validation
+      FROM crm_opportunities c
+      JOIN reservations r ON r.id = c.reservation_id
+      LEFT JOIN finance_accounts f
+        ON f.opportunity_id = c.id
+      ${scope}
+      ORDER BY c.id DESC
+    `).bind(...args).all();
+
+    const rows = accounts.results.map(a => ({
+      ...a,
+      balance: a.account_id
+        ? a.contracted_amount - a.paid_amount
+        : null
+    }));
+
+    return reply({accounts: rows});
+  }
+
+  // HISTORIAL DE PAGOS
+
+  if (p === '/finance/payments' && m === 'GET') {
+
+    const id = Number(
+      new URL(req.url).searchParams.get('account_id')
+    );
+
+    if (!validId(id)) {
+      return reply({error: 'Cuenta inválida'}, 400);
+    }
+
+    const account = await db.prepare(`
+      SELECT f.id, c.assigned_user_id
+      FROM finance_accounts f
+      JOIN crm_opportunities c
+        ON c.id = f.opportunity_id
+      WHERE f.id = ?
+    `).bind(id).first();
+
+    if (!account) {
+      return reply({error: 'Cuenta inexistente'}, 404);
+    }
+
+    if (
+      user.role === 'sales' &&
+      account.assigned_user_id !== user.id
+    ) {
+      return reply({error: 'Sin permiso'}, 403);
+    }
+
+    const fields = user.role === 'sales'
+      ? 'p.id,p.amount,p.payment_date,p.status'
+      : 'p.*';
+
+    const payments = await db.prepare(`
+      SELECT ${fields}
+      FROM finance_payments p
+      JOIN finance_accounts f ON f.id = p.account_id
+      JOIN crm_opportunities c ON c.id = f.opportunity_id
+      WHERE p.account_id = ?
+      AND (? <> 'sales' OR c.assigned_user_id = ?)
+      ORDER BY p.id DESC
+    `).bind(id, user.role, user.id).all();
+
+    return reply({payments: payments.results});
+  }
+
+  // SOLO SUPERADMINISTRADOR PUEDE MODIFICAR
+
+  if (user.role !== 'admin') {
+    return reply({error: 'Sin permiso financiero'}, 403);
+  }
+
+  if (m !== 'POST') {
+    return reply({error: 'Ruta no disponible'}, 404);
+  }
+
+  let b;
+
+  try {
+    b = await req.json();
+  } catch {
+    return reply({error: 'JSON inválido'}, 400);
+  }
+
+  if (!b || typeof b !== 'object') {
+    return reply({error: 'Datos inválidos'}, 400);
+  }
+
+  // CREAR O ACTUALIZAR CUENTA FINANCIERA
+
+  if (p === '/finance/account') {
+
+    if (
+      !validId(b.opportunity_id) ||
+      !validAmount(b.contracted_amount) ||
+      !(b.due_date == null || validDate(b.due_date))
+    ) {
+      return reply({error: 'Datos inválidos'}, 400);
+    }
+
+    const opportunity = await db.prepare(`
+      SELECT id FROM crm_opportunities WHERE id = ?
+    `).bind(b.opportunity_id).first();
+
+    if (!opportunity) {
+      return reply({error: 'Prospecto inexistente'}, 404);
+    }
+
+    const result = await db.prepare(`
+      INSERT INTO finance_accounts (
+        opportunity_id,
+        contracted_amount,
+        due_date,
+        notes
+      )
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(opportunity_id) DO UPDATE SET
+        contracted_amount = excluded.contracted_amount,
+        due_date = excluded.due_date,
+        notes = excluded.notes,
+        updated_at = CURRENT_TIMESTAMP
+      WHERE excluded.contracted_amount >= COALESCE((
+        SELECT SUM(amount)
+        FROM finance_payments
+        WHERE account_id = finance_accounts.id
+        AND status IN ('confirmed','pending')
+      ), 0)
+    `).bind(
+      b.opportunity_id,
+      b.contracted_amount,
+      b.due_date || null,
+      String(b.notes || '').slice(0, 4000)
+    ).run();
+
+    return result.meta.changes
+      ? reply({ok: true})
+      : reply({
+          error: 'El importe es inferior a los pagos registrados'
+        }, 409);
+  }
+
+  // REGISTRAR PAGO
+
+  if (p === '/finance/payment') {
+
+    if (
+      !validId(b.account_id) ||
+      !validAmount(b.amount) ||
+      b.amount === 0 ||
+      !validDate(b.payment_date) ||
+      !['transfer','cash','card','other']
+        .includes(b.payment_method)
+    ) {
+      return reply({error: 'Datos de pago inválidos'}, 400);
+    }
+
+    const result = await db.prepare(`
+      INSERT INTO finance_payments (
+        account_id,
+        amount,
+        payment_method,
+        payment_reference,
+        payment_date,
+        status,
+        notes,
+        created_by
+      )
+      SELECT
+        f.id, ?, ?, ?, ?, 'pending', ?, ?
+      FROM finance_accounts f
+      WHERE f.id = ?
+      AND f.contracted_amount >= ? + COALESCE((
+        SELECT SUM(amount)
+        FROM finance_payments
+        WHERE account_id = f.id
+        AND status IN ('pending','confirmed')
+      ), 0)
+    `).bind(
+      b.amount,
+      b.payment_method,
+      String(b.payment_reference || '').slice(0, 250),
+      b.payment_date,
+      String(b.notes || '').slice(0, 2000),
+      user.id,
+      b.account_id,
+      b.amount
+    ).run();
+
+    return result.meta.changes
+      ? reply({ok: true}, 201)
+      : reply({
+          error: 'Cuenta inexistente o importe superior al saldo disponible'
+        }, 409);
+  }
+
+  // CONFIRMAR PAGO
+
+  if (p === '/finance/confirm') {
+
+    if (!validId(b.id)) {
+      return reply({error: 'Pago inválido'}, 400);
+    }
+
+    const result = await db.prepare(`
+      UPDATE finance_payments
+      SET status = 'confirmed',
+          confirmed_by = ?,
+          confirmed_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+      AND status = 'pending'
+    `).bind(user.id, b.id).run();
+
+    return result.meta.changes
+      ? reply({ok: true})
+      : reply({error: 'El pago no está pendiente'}, 409);
+  }
+
+  // CANCELAR PAGO SIN ELIMINAR HISTORIAL
+
+  if (p === '/finance/cancel') {
+
+    const reason = String(b.reason || '').trim();
+
+    if (
+      !validId(b.id) ||
+      !reason ||
+      reason.length > 1000
+    ) {
+      return reply({error: 'Indica el motivo de cancelación'}, 400);
+    }
+
+    const result = await db.prepare(`
+      UPDATE finance_payments
+      SET status = 'cancelled',
+          cancelled_by = ?,
+          cancelled_at = CURRENT_TIMESTAMP,
+          cancellation_reason = ?
+      WHERE id = ?
+      AND status IN ('pending','confirmed')
+    `).bind(user.id, reason, b.id).run();
+
+    return result.meta.changes
+      ? reply({ok: true})
+      : reply({error: 'El pago no puede cancelarse'}, 409);
+  }
+
+  return reply({error: 'Ruta financiera no disponible'}, 404);
+}
