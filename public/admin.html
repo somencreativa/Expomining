@@ -568,7 +568,22 @@ async function renderCRM(c){
 }
 
 async function renderDashboard(c){
- const d=await api('crm'); if(tab!=='Dashboard'||!c.isConnected)return;
+ const [d, executive]=await Promise.all([api('crm'),api('dashboard')]); if(tab!=='Dashboard'||!c.isConnected)return;
+ const fin=executive.finance;
+ const mxn=n=>new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(Number(n||0)/100);
+ const financial=el('article',null,c);
+ el('h3','Resumen financiero',financial);
+ el('p',executive.scope==='assigned'?'Cuentas de tus prospectos asignados':'Consolidado general de cuentas comerciales',financial);
+ const fg=el('div',null,financial);fg.className='dash-grid';
+ for(const [label,key] of [['Importe contratado','contracted'],['Pagos confirmados','confirmed'],['Pendiente de validar','pending'],['Saldo pendiente','balance']]){
+   const card=el('article',null,fg);el('div',label,card);el('strong',mxn(fin[key]),card);
+ }
+ const pct=fin.contracted>0?100*fin.confirmed/fin.contracted:0;
+ el('p','Cobranza confirmada: '+pct.toFixed(1)+'%',financial);
+ const ft=el('div',null,financial);ft.className='dash-track';
+ const ff=el('div',null,ft);ff.style.width=Math.max(0,Math.min(100,pct))+'%';ff.style.background='#38a169';
+ button(financial,'Abrir Finanzas',async()=>{tab='Finanzas';render();});
+ el('h3','Indicadores comerciales y operativos',c);
  const os=d.opportunities, active=os.filter(o=>!['won','lost'].includes(o.stage));
  const money=n=>new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(n);
  const sum=xs=>xs.reduce((n,o)=>n+(Number(o.estimated_value)||0),0);
