@@ -177,7 +177,7 @@ export async function admin(req, env, expire) {
       `).bind(
         email,
         passwordHash,
-        salt,accessRole
+        salt
       ).run();
 
       user = await db.prepare(`
@@ -644,7 +644,7 @@ export async function admin(req, env, expire) {
         UPDATE admin_users
         SET active = ?
         WHERE id = ?
-        AND role = 'sales'
+        AND COALESCE(access_role,role) IN ('sales','director')
       `).bind(
         b.active ? 1 : 0,
         Number(b.id)
@@ -656,7 +656,7 @@ export async function admin(req, env, expire) {
           SELECT id
           FROM admin_users
           WHERE id = ?
-          AND role = 'sales'
+          AND COALESCE(access_role,role) IN ('sales','director')
         )
       `).bind(Number(b.id))
 
