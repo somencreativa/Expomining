@@ -870,29 +870,18 @@ function render(){
       if(tab!=='Usuarios')return;
 
       for(const u of d.users){
-
-        const a=el(
-          'article',
-          `${u.email} · ${u.role} · ${u.active?'Activo':'Inactivo'}`,
-          c
-        );
-
-        if(u.role!=='admin'){
-
-          button(
-            a,
-            u.active?'Desactivar':'Activar',
-            async()=>{
-
-              await api('disable',{
-                id:u.id,
-                active:!u.active
-              });
-
-              render();
-            }
-          );
-        }
+        const a=el('article',null,c);
+        el('strong',u.email,a);
+        el('p',`${({admin:'Superadministrador',director:'Director',sales:'Vendedor'})[u.role]} · ${u.active?'Activo':'Inactivo'}`,a);
+        if(u.role==='admin'){el('p','Cuenta protegida',a);continue;}
+        const manage=async body=>{await api('users/manage',{id:u.id,...body});render();msg('Cambio guardado');};
+        button(a,u.active?'Desactivar':'Activar',async()=>{if(confirm('¿Confirmar cambio de estado? Se cerrarán las sesiones.'))await manage({action:'active',active:!u.active});});
+        const role=el('select',null,a);for(const [v,t] of [['sales','Vendedor'],['director','Director']]){const o=el('option',t,role);o.value=v;}role.value=u.role;
+        button(a,'Guardar perfil',async()=>{if(role.value!==u.role&&confirm('¿Cambiar perfil y cerrar sesiones?'))await manage({action:'role',role:role.value});});
+        const reset=el('form',null,a);const pw=el('input',null,reset);pw.type='password';pw.autocomplete='new-password';pw.placeholder='Nueva contraseña';pw.minLength=12;pw.maxLength=256;pw.required=true;el('button','Restablecer contraseña',reset);
+        reset.onsubmit=e=>{e.preventDefault();run(async()=>{if(confirm('¿Restablecer contraseña y cerrar sesiones?'))await manage({action:'password',password:pw.value});});};
+        const dest=el('select',null,a);const empty=el('option','Seleccionar responsable',dest);empty.value='';for(const v of d.users.filter(v=>v.id!==u.id&&v.active&&['sales','admin'].includes(v.role))){const o=el('option',v.email,dest);o.value=v.id;}
+        button(a,'Transferir prospectos abiertos',async()=>{if(!dest.value)throw Error('Selecciona un responsable');if(confirm('¿Transferir todos los prospectos abiertos?')){const r=await api('users/manage',{id:u.id,action:'transfer',destination:Number(dest.value)});render();msg('Prospectos transferidos: '+r.transferred);}});
       }
 
       const f=el('form',null,c);
@@ -929,6 +918,8 @@ function render(){
           msg('Usuario creado');
         });
       };
+      const audit=el('details',null,c);el('summary','Auditoría de usuarios',audit);
+      audit.ontoggle=()=>{if(audit.open)run(async()=>{const r=await api('users/audit');while(audit.children.length>1)audit.lastElementChild.remove();for(const h of r.audit)el('p',`${h.created_at} UTC · ${h.actor} · ${h.target} · ${h.detail}`,audit);if(!r.audit.length)el('p','Sin movimientos.',audit);});};
     });
   }
 }
