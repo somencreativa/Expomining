@@ -606,6 +606,23 @@ function reportSheets(f,d){
  };
 }
 
+
+async function refreshInboxCount(){
+ const b=$('inboxNav');if(!b)return;
+ try{const d=await api('inbox');if(b.isConnected)b.textContent='Notificaciones ('+d.unread+')';}catch{if(b.isConnected)b.textContent='Notificaciones (! )';}
+}
+async function renderInbox(c){
+ const d=await api('inbox');if(tab!=='Notificaciones'||!c.isConnected)return;
+ const b=$('inboxNav');if(b)b.textContent='Notificaciones ('+d.unread+')';
+ el('p',d.unread+' sin leer · Lecturas individuales por usuario. Actualiza para consultar novedades.',c);
+ const pending=d.events.filter(x=>!x.read);
+ if(pending.length)button(c,'Marcar todas como leídas',async()=>{for(let i=0;i<pending.length;i+=100)await api('inbox/read',{keys:pending.slice(i,i+100).map(x=>x.key)});render();});
+ if(!d.events.length)el('p','No hay notificaciones.',c);
+ for(const x of d.events){const a=el('article',null,c);el('h3',(x.read?'Leída · ':'Nueva · ')+x.title,a);el('p',x.detail,a);el('p',x.date+(x.key.startsWith('contact:')?' (Mazatlán)':' UTC'),a);
+ if(!x.read)button(a,'Marcar como leída',async()=>{await api('inbox/read',{keys:[x.key]});render();});
+ if(x.target)button(a,'Abrir '+x.target,async()=>{tab=x.target;render();});}
+}
+
 function render(){
 
   const nav=$('nav');
@@ -619,15 +636,17 @@ function render(){
     'CRM comercial',
     'Historial',
     'Reportes',
+    'Notificaciones',
     ...(data.user.role==='admin'?['Usuarios']:[])
   ];
 
   for(const t of tabs){
 
-    button(nav,t,async()=>{
+    const navButton=button(nav,t,async()=>{
       tab=t;
       render();
     });
+    if(t==='Notificaciones'){navButton.id='inboxNav'; refreshInboxCount();}
   }
 
   button(nav,'Actualizar',load);
@@ -663,6 +682,8 @@ function render(){
   c.replaceChildren();
 
   el('h2',tab,c);
+
+  if(tab==='Notificaciones'){run(()=>renderInbox(c));return;}
 
   if(tab==='Reportes'){ renderReports(c); return; }
 
