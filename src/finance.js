@@ -1,3 +1,4 @@
+import {receiptPdf} from "./receipt.js";
 // Sincronización únicamente cuando todos los stands originales siguen asignados.
 const owned = `EXISTS (SELECT 1 FROM reservation_stands rs WHERE rs.reservation_id=c.reservation_id)
  AND NOT EXISTS (SELECT 1 FROM reservation_stands rs LEFT JOIN stands s ON s.id=rs.stand_id
@@ -136,6 +137,19 @@ export async function finance(req, db, user, p, reply) {
     `).bind(id, user.role, user.id).all();
 
     return reply({payments: payments.results});
+  }
+
+  if (p === '/finance/receipt' && m === 'GET') {
+    const id=Number(new URL(req.url).searchParams.get('id'));
+    if(!validId(id)) return reply({error:'Pago inválido'},400);
+    const d=await db.prepare(`SELECT p.id,p.amount,p.payment_date,p.payment_method,p.payment_reference,p.status,f.contracted_amount,r.company_name,c.assigned_user_id,u.email AS validator,
+      (SELECT GROUP_CONCAT(s.stand_number, ', ') FROM reservation_stands rs JOIN stands s ON s.id=rs.stand_id WHERE rs.reservation_id=r.id) AS stands,
+      COALESCE((SELECT SUM(amount) FROM finance_payments WHERE account_id=f.id AND status='confirmed'),0) AS paid
+      FROM finance_payments p JOIN finance_accounts f ON f.id=p.account_id JOIN crm_opportunities c ON c.id=f.opportunity_id JOIN reservations r ON r.id=c.reservation_id LEFT JOIN admin_users u ON u.id=p.confirmed_by WHERE p.id=? AND (?<>'sales' OR c.assigned_user_id=?)`).bind(id,user.role,user.id).first();
+    if(!d) return reply({error:'Pago no disponible'},404);
+    if(d.status!=='confirmed') return reply({error:'Pago no confirmado'},409);
+    if(user.role==='sales'){delete d.payment_method;delete d.payment_reference;delete d.validator;}
+    return new Response(receiptPdf(d),{headers:{'Content-Type':'application/pdf','Content-Disposition':`attachment; filename="EXPO-2027-${id}.pdf"`,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}});
   }
 
   // SOLO SUPERADMINISTRADOR PUEDE MODIFICAR
