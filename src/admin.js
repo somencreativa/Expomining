@@ -279,9 +279,10 @@ export async function admin(req, env, expire) {
   if (p === '/crm' || p.startsWith('/crm/')) {
     return await crm(req, db, user, p, reply);
   }
+
   if (p === '/finance' || p.startsWith('/finance/')) {
-  return await finance(req, db, user, p, reply);
-}
+    return await finance(req, db, user, p, reply);
+  }
 
   // ==========================================
   // CERRAR SESIÓN
@@ -531,6 +532,7 @@ export async function admin(req, env, expire) {
     const b = await req.json();
 
     if(user.role==='sales' && !await db.prepare('SELECT id FROM crm_opportunities WHERE reservation_id=? AND assigned_user_id=?').bind(Number(b.id),user.id).first()) return reply({error:'Sin permiso'},403);
+
     await db.prepare(`
       UPDATE reservations
       SET
@@ -595,7 +597,9 @@ export async function admin(req, env, expire) {
       }
 
       const accessRole=b.role || 'sales';
+
       if(!['sales','director'].includes(accessRole)) return reply({error:'Perfil inválido'},400);
+
       const existing = await db.prepare(`
         SELECT id
         FROM admin_users
@@ -635,39 +639,136 @@ export async function admin(req, env, expire) {
   // ==========================================
 
   if (p === '/users/audit' && m === 'GET' && user.role === 'admin') {
-    const rows = await db.prepare('SELECT * FROM admin_user_audit ORDER BY id DESC LIMIT 200').all();
+
+    const rows = await db.prepare(
+      'SELECT * FROM admin_user_audit ORDER BY id DESC LIMIT 200'
+    ).all();
+
     return reply({audit:rows.results});
   }
+
   if (['/disable','/users/manage'].includes(p) && m === 'POST' && user.role === 'admin') {
-    let b; try { b=await req.json(); } catch { return reply({error:'JSON inválido'},400); }
+
+    let b;
+
+    try {
+      b=await req.json();
+    } catch {
+      return reply({error:'JSON inválido'},400);
+    }
+
     if (!b || !Number.isSafeInteger(b.id)) return reply({error:'Usuario inválido'},400);
-    const target=await db.prepare('SELECT id,email,active,COALESCE(access_role,role) AS role FROM admin_users WHERE id=?').bind(b.id).first();
+
+    const target=await db.prepare(
+      'SELECT id,email,active,COALESCE(access_role,role) AS role FROM admin_users WHERE id=?'
+    ).bind(b.id).first();
+
     if (!target) return reply({error:'Usuario inexistente'},404);
+
     if (target.role==='admin' || target.id===user.id || target.email===env.ADMIN_EMAIL?.trim().toLowerCase()) return reply({error:'Cuenta protegida'},403);
+
     const action=p==='/disable'?'active':b.action;
+
     const guard="id=? AND COALESCE(access_role,role) IN ('sales','director')";
+
     let update, detail;
+
     if(action==='active' && typeof b.active==='boolean') {
-      update=db.prepare('UPDATE admin_users SET active=? WHERE '+guard).bind(Number(b.active),target.id);
+
+      update=db.prepare(
+        'UPDATE admin_users SET active=? WHERE '+guard
+      ).bind(Number(b.active),target.id);
+
       detail=b.active?'Activación':'Desactivación';
+
     } else if(action==='role' && ['sales','director'].includes(b.role)) {
-      update=db.prepare('UPDATE admin_users SET access_role=? WHERE '+guard).bind(b.role,target.id);
+
+      update=db.prepare(
+        'UPDATE admin_users SET access_role=? WHERE '+guard
+      ).bind(b.role,target.id);
+
       detail='Perfil: '+target.role+' → '+b.role;
+
     } else if(action==='password' && typeof b.password==='string' && b.password.length>=12 && b.password.length<=256) {
+
       const salt=random();
-      update=db.prepare('UPDATE admin_users SET password_hash=?,salt=? WHERE '+guard).bind(await hash(b.password,salt),salt,target.id);
+
+      update=db.prepare(
+        'UPDATE admin_users SET password_hash=?,salt=? WHERE '+guard
+      ).bind(await hash(b.password,salt),salt,target.id);
+
       detail='Restablecimiento de contraseña';
+
     } else if(action==='transfer' && Number.isSafeInteger(b.destination) && b.destination!==target.id) {
-      const dest=await db.prepare("SELECT id,email FROM admin_users WHERE id=? AND active=1 AND COALESCE(access_role,role) IN ('sales','admin')").bind(b.destination).first();
+
+      const dest=await db.prepare(
+        "SELECT id,email FROM admin_users WHERE id=? AND active=1 AND COALESCE(access_role,role) IN ('sales','admin')"
+      ).bind(b.destination).first();
+
       if(!dest) return reply({error:'Responsable inválido'},400);
+
       const result=await db.batch([
-        db.prepare("INSERT INTO crm_activities(opportunity_id,user_id,activity_type,description,previous_stage,new_stage) SELECT id,?,'update',?,stage,stage FROM crm_opportunities WHERE assigned_user_id=? AND stage NOT IN ('won','lost') AND EXISTS(SELECT 1 FROM admin_users WHERE id=? AND active=1 AND COALESCE(access_role,role) IN ('sales','admin'))").bind(user.id,'Transferencia a '+dest.email,target.id,dest.id),
-        db.prepare("UPDATE crm_opportunities SET assigned_user_id=?,updated_at=CURRENT_TIMESTAMP WHERE assigned_user_id=? AND stage NOT IN ('won','lost') AND EXISTS(SELECT 1 FROM admin_users WHERE id=? AND active=1 AND COALESCE(access_role,role) IN ('sales','admin'))").bind(dest.id,target.id,dest.id),
-        db.prepare("INSERT INTO admin_user_audit(actor,target,action,detail) VALUES (?,?,?,?)").bind(user.email,target.email,action,'Transferencia de prospectos abiertos a '+dest.email)
+
+        db.prepare(
+          "INSERT INTO crm_activities(opportunity_id,user_id,activity_type,description,previous_stage,new_stage) SELECT id,?,'update',?,stage,stage FROM crm_opportunities WHERE assigned_user_id=? AND stage NOT IN ('won','lost') AND EXISTS(SELECT 1 FROM admin_users WHERE id=? AND active=1 AND COALESCE(access_role,role) IN ('sales','admin'))"
+        ).bind(
+          user.id,
+          'Transferencia a '+dest.email,
+          target.id,
+          dest.id
+        ),
+
+        db.prepare(
+          "UPDATE crm_opportunities SET assigned_user_id=?,updated_at=CURRENT_TIMESTAMP WHERE assigned_user_id=? AND stage NOT IN ('won','lost') AND EXISTS(SELECT 1 FROM admin_users WHERE id=? AND active=1 AND COALESCE(access_role,role) IN ('sales','admin'))"
+        ).bind(
+          dest.id,
+          target.id,
+          dest.id
+        ),
+
+        db.prepare(
+          "INSERT INTO admin_user_audit(actor,target,action,detail) VALUES (?,?,?,?)"
+        ).bind(
+          user.email,
+          target.email,
+          action,
+          'Transferencia de prospectos abiertos a '+dest.email
+        )
+
       ]);
-      return reply({ok:true,transferred:result[1].meta.changes});
-    } else return reply({error:'Datos inválidos'},400);
-    await db.batch([update,db.prepare('DELETE FROM admin_sessions WHERE user_id=?').bind(target.id),db.prepare('INSERT INTO admin_user_audit(actor,target,action,detail) VALUES (?,?,?,?)').bind(user.email,target.email,action,detail)]);
+
+      return reply({
+        ok:true,
+        transferred:result[1].meta.changes
+      });
+
+    } else {
+
+      return reply({
+        error:'Datos inválidos'
+      },400);
+
+    }
+
+    await db.batch([
+
+      update,
+
+      db.prepare(
+        'DELETE FROM admin_sessions WHERE user_id=?'
+      ).bind(target.id),
+
+      db.prepare(
+        'INSERT INTO admin_user_audit(actor,target,action,detail) VALUES (?,?,?,?)'
+      ).bind(
+        user.email,
+        target.email,
+        action,
+        detail
+      )
+
+    ]);
+
     return reply({ok:true});
   }
 
