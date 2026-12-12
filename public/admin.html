@@ -569,6 +569,21 @@ async function renderCRM(c){
 
 async function renderDashboard(c){
  const [d, executive]=await Promise.all([api('crm'),api('dashboard')]); if(tab!=='Dashboard'||!c.isConnected)return;
+ const inventory=Object.fromEntries(executive.stands.map(x=>[x.status,Number(x.total)]));
+ const sold=inventory.occupied||0, free=inventory.available||0, reserved=inventory.reserved||0;
+ const capacity=sold+free+reserved;
+ const advance=capacity?100*sold/capacity:0;
+ const overview=el('article',null,c);
+ el('h3','Avance comercial del evento',overview);
+ const headline=el('strong',advance.toFixed(2)+'% vendido',overview);
+ headline.style.fontSize='2rem';headline.style.color='#ff8500';
+ el('p',sold+' de '+capacity+' stands vendidos · '+free+' disponibles · '+reserved+' reservados',overview);
+ const strip=el('div',null,overview);strip.className='dash-track';strip.style.display='flex';strip.style.height='24px';
+ for(const [n,color,label] of [[sold,'#ff8500','Vendidos'],[reserved,'#a06a25','Reservados'],[free,'#245e4e','Disponibles']]){
+   const segment=el('div',null,strip);segment.style.width=(capacity?100*n/capacity:0)+'%';segment.style.background=color;segment.title=label+': '+n;
+ }
+ el('p','Inventario general del evento. Los stands vendidos no implican pagos acreditados.',overview);
+ button(overview,'Consultar plano',async()=>{tab='Plano interactivo';render();});
  const fin=executive.finance;
  const mxn=n=>new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(Number(n||0)/100);
  const financial=el('article',null,c);
@@ -579,7 +594,8 @@ async function renderDashboard(c){
    const card=el('article',null,fg);el('div',label,card);el('strong',mxn(fin[key]),card);
  }
  const pct=fin.contracted>0?100*fin.confirmed/fin.contracted:0;
- el('p','Cobranza confirmada: '+pct.toFixed(1)+'%',financial);
+ el('p',fin.contracted>0?'Cobranza confirmada: '+pct.toFixed(1)+'%':'Cobranza: sin importe contratado registrado',financial);
+ el('p','Los importes corresponden únicamente a cuentas financieras capturadas; no incluyen ventas históricas sin expediente financiero.',financial);
  const ft=el('div',null,financial);ft.className='dash-track';
  const ff=el('div',null,ft);ff.style.width=Math.max(0,Math.min(100,pct))+'%';ff.style.background='#38a169';
  button(financial,'Abrir Finanzas',async()=>{tab='Finanzas';render();});
@@ -593,7 +609,7 @@ async function renderDashboard(c){
  const due=active.filter(o=>o.next_contact_at&&o.next_contact_at.slice(0,10)<=day).sort((a,b)=>a.next_contact_at.localeCompare(b.next_contact_at));
  const exp=data.reservations.filter(r=>r.status==='pending'&&data.stands.some(s=>s.reservation_id===r.id&&s.status==='reserved')).map(r=>({...r,when:Date.parse(r.expires_at.replace(' ','T')+'Z')})).filter(r=>r.when>Date.now()&&r.when-Date.now()<=86400000).sort((a,b)=>a.when-b.when);
  const cards=el('div',null,c);cards.className='dash-grid';
- for(const [label,value] of [['Ocupación general',total?(occupied/total*100).toFixed(2)+'%':'0%'],['Prospectos',os.length],['Potencial abierto',money(sum(active))],['Valor contratado (CRM)',money(sum(os.filter(o=>o.stage==='won')))],['Contactos hoy',due.filter(o=>o.next_contact_at.slice(0,10)===day).length],['Contactos atrasados',due.filter(o=>o.next_contact_at.slice(0,10)<day).length]]){const a=el('article',null,cards);el('div',label,a);el('strong',value,a);}
+ for(const [label,value] of [['Ocupación general',total?(occupied/total*100).toFixed(2)+'%':'0%'],['Prospectos',os.length],['Potencial abierto',money(sum(active))],['Valor estimado de oportunidades ganadas (CRM)',money(sum(os.filter(o=>o.stage==='won')))],['Contactos hoy',due.filter(o=>o.next_contact_at.slice(0,10)===day).length],['Contactos atrasados',due.filter(o=>o.next_contact_at.slice(0,10)<day).length]]){const a=el('article',null,cards);el('div',label,a);el('strong',value,a);}
  const bar=(parent,label,n,max,color)=>{el('p',label+' · '+n,parent);const track=el('div',null,parent);track.className='dash-track';const fill=el('div',null,track);fill.style.width=(max?100*n/max:0)+'%';fill.style.background=color;};
  const charts=el('div',null,c);charts.className='dash-grid';const a=el('article',null,charts);el('h3','Disponibilidad',a);for(const [k,color] of [['available','#245e4e'],['reserved','#a06a25'],['occupied','#777']])bar(a,labels[k],data.stands.filter(s=>s.status===k).length,total,color);
  const b=el('article',null,charts);el('h3','Embudo comercial',b);for(const [k,label] of Object.entries(crmStages))bar(b,label,os.filter(o=>o.stage===k).length,os.length,'#ff8500');
